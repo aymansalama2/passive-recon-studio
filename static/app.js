@@ -31,11 +31,11 @@ function renderStatus(report) {
 }
 
 function renderMetrics(report) {
-  const stats = report.stats || {}; const maps = targetMaps(report); const subdomains = stats.subdomains_found ?? report.subdomains?.length ?? 0;
+  const stats = report.stats || {}; const maps = targetMaps(report); const subdomains = stats.subdomains_found ?? report.subdomains?.length ?? 0; const related = stats.related_domains ?? report.related_domains?.length ?? 0;
   setText("#metric-technologies", stats.technologies ?? "—"); setText("#metric-versions", stats.exact_versions ?? stats.versions ?? "—"); setText("#metric-layers", stats.layers_covered ?? "—"); setText("#metric-alerts", stats.alerts ?? 0);
-  setText("#metric-targets", stats.target_maps ?? maps.length ?? "—"); setText("#metric-subdomains", subdomains);
+  setText("#metric-targets", stats.target_maps ?? maps.length ?? "—"); setText("#metric-subdomains", subdomains); setText("#metric-related", related);
   setText("#metric-evidence-note", stats.total_evidence ? stats.total_evidence + " signaux dédupliqués" : "En attente d’une URL"); setText("#metric-host-note", stats.exact_versions ? "Versions explicitement exposées" : "Aucune version exacte encore"); setText("#metric-source-note", (stats.libraries ?? 0) + " bibliothèques · " + (stats.templates ?? 0) + " templates"); setText("#metric-alert-note", stats.alerts ? "Limites à examiner" : "Aucune alerte de couverture");
-  setText("#metric-target-note", maps.length > 1 ? "Racine + sous-domaines" : "Carte de l’URL racine"); setText("#metric-subdomain-note", report.passive_sources?.length ? "Sources publiques passives" : "Découverte désactivée");
+  setText("#metric-target-note", maps.length > 1 ? "Racine + sous-domaines" : "Carte de l’URL racine"); setText("#metric-subdomain-note", report.passive_sources?.length ? "Sources publiques passives" : "Découverte désactivée"); setText("#metric-related-note", related ? "Certificats · CNAME · PTR" : "Aucune relation publique");
 }
 
 function renderFindings(findings) {
@@ -63,12 +63,14 @@ function renderTechMap(report) {
 
 function renderSurface(report) {
   const maps = targetMaps(report); const selected = viewReport(report)?.target_url;
-  setText("#surface-note", maps.length ? maps.length + " URL(s) · " + (report.subdomains?.length || 0) + " sous-domaine(s)" : "Aucune surface analysée");
+  const related = report.related_domains || [];
+  setText("#surface-note", maps.length ? maps.length + " URL(s) · " + (report.subdomains?.length || 0) + " sous-domaine(s) · " + related.length + " domaine(s) lié(s)" : "Aucune surface analysée");
   $("#target-list").innerHTML = maps.length ? maps.map((target) => "<button type=\"button\" class=\"target-card " + (target.target_url === selected ? "active " : "") + (target.status === "error" ? "error" : "") + "\" data-target-url=\"" + escapeHtml(target.target_url) + "\"><span class=\"target-card-top\"><strong>" + escapeHtml(target.target_host || target.target_url) + "</strong><span class=\"target-card-status\">" + escapeHtml(target.status) + "</span></span><span class=\"target-card-url\">" + escapeHtml(target.target_url) + "</span><span class=\"target-card-meta\"><span><b>" + (target.technologies?.length || 0) + "</b> éléments</span><span><b>" + (target.evidence?.length || 0) + "</b> preuves</span>" + (target.http_status ? "<span>HTTP <b>" + target.http_status + "</b></span>" : "") + "</span></button>").join("") : "<div class=\"table-empty\">Les URLs cartographiées apparaîtront ici.</div>";
   const dns = report.dns_records || [];
   $("#dns-body").innerHTML = dns.length ? dns.slice(0, 300).map((record) => "<tr><td><span class=\"category-tag\">" + escapeHtml(record.type) + "</span></td><td class=\"value-cell\">" + escapeHtml(record.value) + "</td></tr>").join("") : "<tr><td colspan=\"2\"><div class=\"table-empty\">Aucun enregistrement DNS collecté.</div></td></tr>";
   const sources = report.passive_sources || [];
   $("#surface-sources").innerHTML = sources.length ? sources.map((source) => "<span class=\"source-badge\" title=\"" + escapeHtml(source.description) + "\">" + escapeHtml(source.name) + " · " + escapeHtml(source.method) + "</span>").join("") : "<span class=\"source-badge\">Aucune source passive</span>";
+  $("#related-body").innerHTML = related.length ? related.slice(0, 500).map((item) => "<tr><td class=\"value-cell\">" + escapeHtml(item.host) + "</td><td><span class=\"category-tag\">" + escapeHtml(item.relation) + "</span><br><small class=\"version-hidden\">" + escapeHtml(item.detail || item.source || "Source publique") + "</small></td></tr>").join("") : "<tr><td colspan=\"2\"><div class=\"table-empty\">Aucun domaine lié public.</div></td></tr>";
 }
 
 function currentEvidence() { return viewReport()?.evidence || []; }

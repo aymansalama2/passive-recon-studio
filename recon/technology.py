@@ -131,6 +131,7 @@ class TechnologyReport:
     warnings: list[str] = field(default_factory=list)
     targets: list[TechnologyTargetMap] = field(default_factory=list)
     subdomains: list[str] = field(default_factory=list)
+    related_domains: list[dict[str, str]] = field(default_factory=list)
     dns_records: list[dict[str, str]] = field(default_factory=list)
     passive_sources: list[dict[str, str]] = field(default_factory=list)
 
@@ -154,6 +155,7 @@ class TechnologyReport:
             "layers": layer_counts,
             "target_maps": len(self.targets),
             "subdomains_found": len(self.subdomains),
+            "related_domains": len(self.related_domains),
             "dns_records": len(self.dns_records),
         }
 
@@ -175,6 +177,7 @@ class TechnologyReport:
             "stats": self.stats(),
             "targets": [item.as_dict() for item in self.targets],
             "subdomains": self.subdomains,
+            "related_domains": self.related_domains,
             "dns_records": self.dns_records,
             "passive_sources": self.passive_sources,
         }

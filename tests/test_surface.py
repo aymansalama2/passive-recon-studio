@@ -20,6 +20,7 @@ class SurfaceTests(unittest.TestCase):
         surface = discover_surface("example.com", limit=5, include_dns=True)
 
         self.assertEqual(surface.subdomains, ["api.example.com", "www.example.com"])
+        self.assertTrue(any(item["host"] == "api.example.com" and item["relation"] == "certificate-name" for item in surface.related_domains))
         self.assertGreaterEqual(len(surface.dns_records), 6)
         self.assertEqual(surface.root_host, "example.com")
         self.assertEqual(get_json.call_count, 7)

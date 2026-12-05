@@ -100,7 +100,7 @@
               <label class="switch-card">
                 <input id="include-subdomains" type="checkbox" checked>
                 <span class="switch-ui"></span>
-                <span><strong>Sous-domaines passifs</strong><small>Certificate Transparency · maximum 20</small></span>
+                <span><strong>Sous-domaines passifs</strong><small>Certificate Transparency · maximum 50 cartes</small></span>
               </label>
             </div>
             <div class="options-row surface-options">
@@ -112,9 +112,9 @@
               <label class="limit-card" for="subdomain-limit">
                 <span><strong>Limite de sous-domaines</strong><small>Cartes identiques par URL</small></span>
                 <select id="subdomain-limit" aria-label="Limite de sous-domaines">
-                  <option value="5">05</option>
-                  <option value="12" selected>12</option>
+                  <option value="12">12</option>
                   <option value="20">20</option>
+                  <option value="50" selected>50</option>
                 </select>
               </label>
             </div>
@@ -165,6 +165,7 @@
         <div class="metric-card accent-coral"><div class="metric-icon">!</div><div><span>À vérifier</span><strong id="metric-alerts">—</strong><small id="metric-alert-note">Observations contextuelles</small></div></div>
         <div class="metric-card accent-teal"><div class="metric-icon">⌂</div><div><span>URLs cartographiées</span><strong id="metric-targets">—</strong><small id="metric-target-note">Même carte pour chaque URL</small></div></div>
         <div class="metric-card accent-violet"><div class="metric-icon">⌁</div><div><span>Sous-domaines trouvés</span><strong id="metric-subdomains">—</strong><small id="metric-subdomain-note">Certificate Transparency</small></div></div>
+        <div class="metric-card accent-amber"><div class="metric-icon">⌘</div><div><span>Domaines liés publics</span><strong id="metric-related">—</strong><small id="metric-related-note">Certificats · CNAME · PTR</small></div></div>
       </section>
 
       <section class="content-grid">
@@ -204,6 +205,8 @@
             <div class="table-wrap dns-wrap"><table class="evidence-table dns-table"><thead><tr><th>Type</th><th>Valeur</th></tr></thead><tbody id="dns-body"><tr><td colspan="2"><div class="table-empty">Aucun enregistrement DNS.</div></td></tr></tbody></table></div>
             <div class="subsection-label sources-label">SOURCES PASSIVES</div>
             <div class="surface-sources" id="surface-sources"><span class="source-badge">Aucune source</span></div>
+            <div class="subsection-label related-label">DOMAINES LIÉS / MÊME INFRASTRUCTURE PUBLIQUE</div>
+            <div class="table-wrap related-wrap"><table class="evidence-table related-table"><thead><tr><th>Domaine</th><th>Relation</th></tr></thead><tbody id="related-body"><tr><td colspan="2"><div class="table-empty">Aucun domaine lié public.</div></td></tr></tbody></table></div>
           </div>
         </div>
       </section>

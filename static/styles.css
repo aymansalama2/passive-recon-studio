@@ -77,6 +77,11 @@ button { cursor: pointer; }
 .dns-table { min-width: 330px; }
 .dns-table th, .dns-table td { padding: 9px 10px; }
 .dns-table .value-cell { max-width: 280px; }
+.related-label { margin-top: 20px; }
+.related-wrap { max-height: 260px; overflow: auto; border: 1px solid rgba(143,180,185,.08); border-radius: 9px; }
+.related-table { min-width: 390px; }
+.related-table th, .related-table td { padding: 9px 10px; }
+.related-table .value-cell { max-width: 190px; }
 .surface-sources { display: flex; flex-wrap: wrap; gap: 7px; }
 .source-badge { color: var(--teal); border: 1px solid rgba(91,228,210,.2); border-radius: 999px; background: rgba(91,228,210,.06); padding: 6px 8px; font-size: 9px; }
 .map-kind { color: var(--violet); font-size: 8px; font-style: normal; letter-spacing: .04em; text-transform: uppercase; }

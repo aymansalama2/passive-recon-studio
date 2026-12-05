@@ -6,7 +6,7 @@ Vigilis Technology Map Studio est une application locale d’intelligence techno
 
 L’application répond à la question : « Quelles technologies ce site expose-t-il publiquement ? » Elle observe la réponse HTTP, les en-têtes, les cookies sous forme de noms uniquement, les balises HTML, les générateurs, les chemins de scripts/styles et, sur option, jusqu’à 18 ressources du même domaine.
 
-La surface passive peut aussi consulter Certificate Transparency pour trouver des sous-domaines publics et DNS-over-HTTPS pour les enregistrements A, AAAA, CNAME, MX, NS et TXT du domaine racine. Chaque URL racine ou secondaire reçoit sa propre carte avec les mêmes capteurs. Aucun brute-force DNS, scan de ports, authentification ou test intrusif n’est effectué.
+La surface passive peut aussi consulter Certificate Transparency pour trouver des sous-domaines publics et DNS-over-HTTPS pour les enregistrements A, AAAA, CNAME, MX, NS, TXT et PTR des IP observées. L’interface affiche séparément les domaines liés par certificat, cible CNAME ou reverse DNS, puis cartographie les sous-domaines autorisés avec les mêmes capteurs. Aucun reverse-IP exhaustif de tiers, brute-force DNS, scan de ports, authentification ou test intrusif n’est effectué : une relation publique ne prouve pas une propriété commune ni un serveur exclusif.
 
 Chaque détection contient :
 
@@ -29,6 +29,7 @@ L’année catalogue ne signifie pas que le site utilise cette technologie depui
 - analyse des headers HTTP et de la page publique ;
 - analyse optionnelle des ressources scripts/styles du même domaine, limitée et sans authentification ;
 - découverte passive de sous-domaines par Certificate Transparency, avec limite configurable ;
+- affichage des domaines liés publiquement par certificats, CNAME et reverse DNS ;
 - consultation DNS publique du domaine racine ;
 - carte identique sélectionnable pour chaque URL découverte ;
 - catalogue A→Z de signatures pour WordPress, React, Next.js, Vue, Angular, jQuery, Bootstrap, PHP, Node.js, Express, Django, Laravel, Nginx, Apache, Cloudflare, Vercel, Firebase, Supabase, GraphQL, Vite, Webpack, Analytics, Sentry, Stripe, Auth0 et d’autres couches ;

@@ -80,6 +80,10 @@ def html_bytes(report: TechnologyReport) -> bytes:
         f"<tr><td>{escape(record.get('host', ''))}</td><td>{escape(record.get('type', ''))}</td><td class='mono'>{escape(record.get('value', ''))}</td><td><a href='{escape(record.get('source_url', ''))}'>source ↗</a></td></tr>"
         for record in report.dns_records
     ) or "<tr><td colspan='4'>Aucun enregistrement DNS collecté.</td></tr>"
+    related_rows = "".join(
+        f"<tr><td class='mono'>{escape(item.get('host', ''))}</td><td>{escape(item.get('relation', ''))}</td><td>{escape(item.get('source', ''))}</td><td>{escape(item.get('detail', ''))}</td></tr>"
+        for item in report.related_domains
+    ) or "<tr><td colspan='4'>Aucun domaine lié public.</td></tr>"
     source_rows = "".join(
         f"<li><strong>{escape(source.get('name', 'Source'))}</strong> · {escape(source.get('method', ''))} — {escape(source.get('description', ''))}</li>"
         for source in report.passive_sources
@@ -103,6 +107,7 @@ footer{{margin-top:34px;font-size:12px;color:#7d8b99}}
 <h2>Carte A → Z de toutes les cibles</h2><table><thead><tr><th>URL cible</th><th>Technologie</th><th>Type</th><th>Couche</th><th>Version observée</th><th>Statut version</th><th>Année catalogue</th><th>Confiance</th><th>Référence officielle</th></tr></thead><tbody>{tech_rows}</tbody></table>
 <h2>Preuves et références de détection</h2><table><thead><tr><th>URL cible</th><th>Technologie</th><th>Type</th><th>Couche</th><th>Valeur</th><th>Signal</th><th>Statut version</th><th>Confiance</th><th>Source</th></tr></thead><tbody>{evidence_rows}</tbody></table>
 <h2>DNS public du domaine racine</h2><table><thead><tr><th>Hôte</th><th>Type</th><th>Valeur</th><th>Source</th></tr></thead><tbody>{dns_rows}</tbody></table>
+<h2>Domaines liés / même infrastructure publique</h2><table><thead><tr><th>Domaine</th><th>Relation</th><th>Source</th><th>Interprétation</th></tr></thead><tbody>{related_rows}</tbody></table>
 <h2>Sources passives</h2><ul>{source_rows}</ul>
 <footer>L’année catalogue indique l’apparition publique connue de la technologie, pas l’année d’installation sur le site. Une base de données interne ne doit pas être devinée depuis une page publique.</footer>
 </main></body></html>"""

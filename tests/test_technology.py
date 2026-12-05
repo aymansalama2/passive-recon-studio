@@ -71,6 +71,8 @@ class TechnologyTests(unittest.TestCase):
             self.assertGreaterEqual(report.stats()["technologies"], 10)
             self.assertGreaterEqual(report.stats()["layers_covered"], 5)
             self.assertEqual(report.stats()["target_maps"], 3)
+            self.assertEqual(report.stats()["subdomains_found"], 2)
+            self.assertGreaterEqual(report.stats()["related_domains"], 4)
             self.assertGreaterEqual(report.stats()["exact_versions"], 10)
             self.assertGreaterEqual(report.stats()["libraries"], 5)
             self.assertIn("api.demo.orbit-labs.example", html_bytes(report).decode("utf-8"))

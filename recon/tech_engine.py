@@ -213,6 +213,12 @@ class TechnologyJobManager:
             demo_map("https://cdn.demo.orbit-labs.example/", [node for node in report.technologies if node.kind in {"library", "framework", "cdn", "hosting"}], [item for item in report.evidence if item.kind in {"library", "framework", "cdn", "hosting"}], [{"level": "info", "title": "Carte CDN identique", "detail": "La cible secondaire est affichée séparément avec ses propres signaux et son statut."}]),
         ]
         report.subdomains = ["api.demo.orbit-labs.example", "cdn.demo.orbit-labs.example"]
+        report.related_domains = [
+            {"host": "api.demo.orbit-labs.example", "relation": "certificate-name", "source": "Certificate Transparency", "source_url": "https://crt.sh/?q=demo.orbit-labs.example&output=json", "detail": "Nom SAN public illustré en mode démo."},
+            {"host": "cdn.demo.orbit-labs.example", "relation": "certificate-name", "source": "Certificate Transparency", "source_url": "https://crt.sh/?q=demo.orbit-labs.example&output=json", "detail": "Nom SAN public illustré en mode démo."},
+            {"host": "edge.provider.example", "relation": "cname-target", "source": "DNS public", "source_url": "https://dns.google/resolve?name=demo.orbit-labs.example&type=CNAME", "detail": "Cible CNAME illustrée; elle n'est pas automatiquement cartographiée comme une cible autorisée."},
+            {"host": "edge-203-0-113-10.provider.example", "relation": "reverse-dns", "source": "DNS public", "source_url": "https://dns.google/resolve?name=10.113.0.203.in-addr.arpa&type=PTR", "detail": "Nom PTR illustré pour l'IP publique du site."},
+        ]
         report.dns_records = [
             {"host": report.target_host, "type": "A", "value": "203.0.113.10", "source": "Démo DNS public", "source_url": "https://dns.google/resolve?name=demo.orbit-labs.example&type=A"},
             {"host": report.target_host, "type": "MX", "value": "10 mail.demo.orbit-labs.example.", "source": "Démo DNS public", "source_url": "https://dns.google/resolve?name=demo.orbit-labs.example&type=MX"},
@@ -286,10 +292,11 @@ class TechnologyJobManager:
                 self._set_sensor(report, "subdomains", status="running", started_at=utc_now())
                 surface = discover_surface(report.target_host, limit=subdomain_limit, include_dns=include_dns)
                 report.subdomains = surface.subdomains
+                report.related_domains = surface.related_domains
                 report.dns_records = surface.dns_records
                 report.passive_sources = surface.sources
                 report.warnings.extend(surface.warnings)
-                self._set_sensor(report, "subdomains", status="complete", count=len(surface.subdomains), note=f"{len(surface.subdomains)} sous-domaine(s) issus de sources passives.", finished_at=utc_now())
+                self._set_sensor(report, "subdomains", status="complete", count=len(surface.subdomains), note=f"{len(surface.subdomains)} sous-domaine(s) cartographiables · {len(surface.related_domains)} domaine(s) lié(s) public(s).", finished_at=utc_now())
                 if include_dns:
                     self._set_sensor(report, "dns", status="complete", count=len(surface.dns_records), note=f"{len(surface.dns_records)} enregistrement(s) DNS public(s).", started_at=utc_now(), finished_at=utc_now())
                 else:
@@ -314,10 +321,13 @@ class TechnologyJobManager:
                 self._set_sensor(report, "signatures", count=aggregate_nodes, note=f"{aggregate_nodes} détection(s) sur toutes les cartes.")
                 if surface.subdomains:
                     report.findings.append({"level": "info", "title": "Sous-domaines passifs cartographiés", "detail": f"{len(surface.subdomains)} nom(s) trouvé(s) via Certificate Transparency; chaque URL a reçu la même carte technologique."})
+                if surface.related_domains:
+                    report.findings.append({"level": "info", "title": "Domaines liés publiquement", "detail": f"{len(surface.related_domains)} nom(s) associé(s) par certificat, CNAME ou reverse DNS; ces relations ne prouvent pas une propriété commune ni un serveur exclusif."})
                 if surface.dns_records:
                     report.findings.append({"level": "info", "title": "DNS public ajouté à la surface", "detail": f"{len(surface.dns_records)} enregistrement(s) racine sont disponibles dans la trace du rapport."})
             else:
                 report.subdomains = []
+                report.related_domains = []
                 self._set_sensor(report, "subdomains", status="skipped", note="Option désactivée par l'utilisateur.", started_at=utc_now(), finished_at=utc_now())
                 self._set_sensor(report, "dns", status="skipped", note="Dépend de la découverte passive des sous-domaines.", started_at=utc_now(), finished_at=utc_now())
                 self._set_sensor(report, "target-maps", status="complete", count=1, note="Carte de l'URL racine uniquement.", started_at=utc_now(), finished_at=utc_now())
