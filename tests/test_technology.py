@@ -34,8 +34,33 @@ class TechnologyTests(unittest.TestCase):
         self.assertIn("Express", names)
         self.assertIn("WordPress", names)
         self.assertTrue(any(node.version == "6.5.4" for node in nodes if node.name == "WordPress"))
+        self.assertTrue(any(node.version_status == "exact" for node in nodes if node.name == "WordPress"))
         self.assertTrue(evidence)
         self.assertTrue(findings)
+
+    def test_detects_public_template_and_library_kind(self):
+        page = FetchedPage(
+            url="https://example.com/",
+            status=200,
+            content_type="text/html",
+            headers={},
+            body='<link href="/wp-content/themes/atlas/style.css"><script src="/assets/lodash-4.17.21.min.js"></script>',
+            resource_urls=["/wp-content/themes/atlas/style.css", "/assets/lodash-4.17.21.min.js"],
+            meta=[],
+        )
+        theme = FetchedPage(
+            url="https://example.com/wp-content/themes/atlas/style.css",
+            status=200,
+            content_type="text/css",
+            headers={},
+            body="Theme Name: Atlas\nVersion: 2.4.1",
+            resource_urls=[],
+            meta=[],
+        )
+        nodes, evidence, _ = detect_technologies(page, [theme])
+        self.assertTrue(any(node.kind == "template" and node.version == "2.4.1" for node in nodes))
+        self.assertTrue(any(node.name == "Lodash" and node.kind == "library" for node in nodes))
+        self.assertTrue(any(item.kind == "template" for item in evidence))
 
     def test_demo_has_a_complete_map(self):
         manager = TechnologyJobManager()

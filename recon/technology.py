@@ -29,6 +29,7 @@ class TechnologySignature:
     reference_url: str
     patterns: tuple[str, ...]
     version_patterns: tuple[str, ...] = ()
+    kind: str = "technology"
 
 
 @dataclass(slots=True)
@@ -43,6 +44,10 @@ class TechnologyEvidence:
     confidence: str
     observed_at: str = field(default_factory=utc_now)
     details: dict[str, Any] = field(default_factory=dict)
+    kind: str = "technology"
+    version_status: str = "not_exposed"
+    version_source: str = ""
+    target_url: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -59,6 +64,10 @@ class TechnologyNode:
     description: str
     reference_url: str
     evidence_count: int = 0
+    kind: str = "technology"
+    version_status: str = "not_exposed"
+    version_source: str = ""
+    target_url: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -82,6 +91,30 @@ class TechnologySensorResult:
 
 
 @dataclass(slots=True)
+class TechnologyTargetMap:
+    target_url: str
+    target_host: str
+    status: str = "queued"
+    http_status: int | None = None
+    technologies: list[TechnologyNode] = field(default_factory=list)
+    evidence: list[TechnologyEvidence] = field(default_factory=list)
+    findings: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "target_url": self.target_url,
+            "target_host": self.target_host,
+            "status": self.status,
+            "http_status": self.http_status,
+            "technologies": [item.as_dict() for item in self.technologies],
+            "evidence": [item.as_dict() for item in self.evidence],
+            "findings": self.findings,
+            "warnings": self.warnings,
+        }
+
+
+@dataclass(slots=True)
 class TechnologyReport:
     job_id: str
     target_url: str
@@ -96,19 +129,32 @@ class TechnologyReport:
     evidence: list[TechnologyEvidence] = field(default_factory=list)
     findings: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    targets: list[TechnologyTargetMap] = field(default_factory=list)
+    subdomains: list[str] = field(default_factory=list)
+    dns_records: list[dict[str, str]] = field(default_factory=list)
+    passive_sources: list[dict[str, str]] = field(default_factory=list)
 
     def stats(self) -> dict[str, Any]:
         layer_counts: dict[str, int] = {}
-        for node in self.technologies:
+        maps = self.targets or [TechnologyTargetMap(self.target_url, self.target_host, self.status, technologies=self.technologies, evidence=self.evidence)]
+        nodes = [node for target in maps for node in target.technologies]
+        evidence = [item for target in maps for item in target.evidence]
+        for node in nodes:
             layer_counts[node.layer] = layer_counts.get(node.layer, 0) + 1
         return {
-            "total_evidence": len(self.evidence),
-            "technologies": len(self.technologies),
-            "versions": sum(1 for node in self.technologies if node.version != "non exposée"),
+            "total_evidence": len(evidence),
+            "technologies": len(nodes),
+            "versions": sum(1 for node in nodes if node.version_status == "exact" or node.version != "non exposée"),
+            "exact_versions": sum(1 for node in nodes if node.version_status == "exact"),
+            "libraries": sum(1 for node in nodes if node.kind == "library"),
+            "templates": sum(1 for node in nodes if node.kind == "template"),
             "layers_covered": len(layer_counts),
             "assets": sum(1 for sensor in self.sensors if sensor.source_id == "assets" for _ in range(sensor.count)),
             "alerts": sum(1 for item in self.findings if item.get("level") == "warning"),
             "layers": layer_counts,
+            "target_maps": len(self.targets),
+            "subdomains_found": len(self.subdomains),
+            "dns_records": len(self.dns_records),
         }
 
     def as_dict(self) -> dict[str, Any]:
@@ -127,6 +173,10 @@ class TechnologyReport:
             "findings": self.findings,
             "warnings": self.warnings,
             "stats": self.stats(),
+            "targets": [item.as_dict() for item in self.targets],
+            "subdomains": self.subdomains,
+            "dns_records": self.dns_records,
+            "passive_sources": self.passive_sources,
         }
 
 
@@ -317,6 +367,8 @@ def _signature(
     reference_url: str,
     patterns: Iterable[str],
     version_patterns: Iterable[str] = (),
+    *,
+    kind: str = "technology",
 ) -> TechnologySignature:
     return TechnologySignature(
         tech_id=tech_id,
@@ -327,6 +379,7 @@ def _signature(
         reference_url=reference_url,
         patterns=tuple(patterns),
         version_patterns=tuple(version_patterns),
+        kind=kind,
     )
 
 
@@ -368,7 +421,30 @@ TECHNOLOGY_CATALOG: tuple[TechnologySignature, ...] = (
     _signature("stripe", "Stripe", "security", "Paiement Stripe signalé par le script public.", 2011, "https://docs.stripe.com/js", [r"js\.stripe\.com", r"stripe\.js", r"stripe"], [r"stripe[@/_-]v?(\d+\.\d+(?:\.\d+)?)"]),
     _signature("auth0", "Auth0", "security", "Fournisseur d'identité signalé par ses domaines publics.", 2013, "https://auth0.com/docs", [r"auth0\.com", r"auth0"], [r"auth0[@/_-]v?(\d+\.\d+(?:\.\d+)?)"]),
     _signature("recaptcha", "Google reCAPTCHA", "security", "Protection anti-abus signalée par les scripts publics.", 2007, "https://developers.google.com/recaptcha", [r"google\.com/recaptcha", r"grecaptcha"], [r"recaptcha[/ ]v?(\d+\.\d+(?:\.\d+)?)"]),
+    _signature("lodash", "Lodash", "tooling", "Bibliothèque JavaScript détectée dans les assets publics.", 2012, "https://lodash.com/docs/", [r"lodash(?:\.min)?\.js", r"\blodash\b"], [r"lodash[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
+    _signature("axios", "Axios", "tooling", "Bibliothèque HTTP JavaScript détectée dans les assets publics.", 2016, "https://axios-http.com/docs/intro", [r"axios(?:\.min)?\.js", r"\baxios\b"], [r"axios[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
+    _signature("alpinejs", "Alpine.js", "frontend", "Bibliothèque d'interactions frontend détectée dans les assets publics.", 2019, "https://alpinejs.dev/", [r"alpine(?:\.min)?\.js", r"alpinejs"], [r"alpine(?:\.js)?[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
+    _signature("htmx", "htmx", "frontend", "Bibliothèque HTML dynamique détectée dans les assets publics.", 2020, "https://htmx.org/docs/", [r"htmx(?:\.min)?\.js", r"htmx\.org"], [r"htmx[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
+    _signature("moment", "Moment.js", "tooling", "Bibliothèque de dates détectée dans les assets publics.", 2011, "https://momentjs.com/docs/", [r"moment(?:\.min)?\.js", r"momentjs"], [r"moment[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
+    _signature("fontawesome", "Font Awesome", "frontend", "Bibliothèque d'icônes détectée dans les assets publics.", 2012, "https://fontawesome.com/docs", [r"font-?awesome", r"all(?:\.min)?\.css"], [r"font-?awesome[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
+    _signature("swiper", "Swiper", "frontend", "Bibliothèque de carrousels détectée dans les assets publics.", 2014, "https://swiperjs.com/", [r"swiper(?:-bundle)?(?:\.min)?\.js", r"swiper(?:-bundle)?(?:\.min)?\.css"], [r"swiper[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
+    _signature("threejs", "Three.js", "frontend", "Bibliothèque 3D détectée dans les assets publics.", 2010, "https://threejs.org/docs/", [r"three(?:\.module)?(?:\.min)?\.js", r"threejs"], [r"three(?:\.js)?[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
 )
+
+
+TECHNOLOGY_KINDS: dict[str, str] = {
+    "wordpress": "cms", "shopify": "platform", "react": "library", "nextjs": "framework",
+    "vue": "framework", "nuxt": "framework", "angular": "framework", "sveltekit": "framework",
+    "jquery": "library", "bootstrap": "library", "tailwind": "library", "php": "runtime",
+    "nodejs": "runtime", "express": "framework", "django": "framework", "flask": "framework",
+    "laravel": "framework", "aspnet": "framework", "spring": "framework", "nginx": "server",
+    "apache": "server", "cloudflare": "cdn", "fastly": "cdn", "vercel": "hosting",
+    "netlify": "hosting", "aws-cloudfront": "cdn", "firebase": "platform", "supabase": "platform",
+    "graphql": "library", "vite": "build_tool", "webpack": "build_tool", "google-analytics": "analytics",
+    "matomo": "analytics", "sentry": "library", "stripe": "service", "auth0": "service",
+    "recaptcha": "security", "lodash": "library", "axios": "library", "alpinejs": "library",
+    "htmx": "library", "moment": "library", "fontawesome": "library", "swiper": "library", "threejs": "library",
+}
 
 
 def _confidence_for(kind: str) -> str:
@@ -392,6 +468,112 @@ def _version_from_text(signature: TechnologySignature, text: str) -> str | None:
             if re.fullmatch(r"\d+(?:\.\d+){1,3}", value):
                 return value
     return None
+
+
+def _template_detections(
+    page: FetchedPage,
+    assets: list[FetchedPage],
+) -> tuple[list[TechnologyNode], list[TechnologyEvidence]]:
+    nodes: list[TechnologyNode] = []
+    evidence: list[TechnologyEvidence] = []
+    seen: set[tuple[str, str]] = set()
+    # CSS metadata is more precise for themes, so inspect fetched assets first.
+    sources = [*assets, page]
+    for source in sources:
+        corpus = source.body
+        theme_name: str | None = None
+        theme_version: str | None = None
+        theme_match = re.search(r"wp-content/themes/([a-z0-9_-]+)", corpus, re.I)
+        if theme_match:
+            theme_name = theme_match.group(1)
+        css_name = re.search(r"^\s*Theme Name:\s*(.+?)\s*$", corpus, re.I | re.M)
+        css_version = re.search(r"^\s*Version:\s*([0-9]+(?:\.[0-9]+){1,3})\s*$", corpus, re.I | re.M)
+        if css_name:
+            theme_name = css_name.group(1).strip()
+        if css_version:
+            theme_version = css_version.group(1)
+        if theme_name:
+            key = ("wordpress-theme", theme_name.lower())
+            if key not in seen:
+                seen.add(key)
+                version = theme_version or "non exposée"
+                version_status = "exact" if theme_version else "not_exposed"
+                node = TechnologyNode(
+                    technology_id=f"wordpress-theme-{re.sub(r'[^a-z0-9]+', '-', theme_name.lower()).strip('-')}",
+                    name=f"Thème WordPress · {theme_name}",
+                    layer="content",
+                    version=version,
+                    release_year=None,
+                    confidence="high" if css_name else "medium",
+                    description="Thème ou template public identifié par un chemin WordPress ou son en-tête CSS.",
+                    reference_url="https://developer.wordpress.org/themes/",
+                    evidence_count=1,
+                    kind="template",
+                    version_status=version_status,
+                    version_source="theme-css" if theme_version else "asset-url",
+                    target_url=source.url,
+                )
+                nodes.append(node)
+                evidence.append(
+                    TechnologyEvidence(
+                        technology_id=node.technology_id,
+                        technology=node.name,
+                        layer=node.layer,
+                        value=f"{node.name} · {version}",
+                        label="Template WordPress détecté",
+                        source="theme-css" if css_name else "asset-url",
+                        source_url=source.url,
+                        confidence=node.confidence,
+                        details={
+                            "matched": theme_name,
+                            "version": version,
+                            "version_status": version_status,
+                            "reference_url": node.reference_url,
+                        },
+                        kind="template",
+                        version_status=version_status,
+                        version_source=node.version_source,
+                        target_url=source.url,
+                    )
+                )
+        for match in re.finditer(r"(?:data-template|template-name)\s*=\s*[\"']([^\"']+)", corpus, re.I):
+            template_name = match.group(1).strip()
+            if not template_name or len(template_name) > 120:
+                continue
+            key = ("markup-template", template_name.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            node = TechnologyNode(
+                technology_id=f"template-{re.sub(r'[^a-z0-9]+', '-', template_name.lower()).strip('-')}",
+                name=f"Template · {template_name}",
+                layer="content",
+                version="non exposée",
+                release_year=None,
+                confidence="medium",
+                description="Nom de template explicitement exposé dans le markup public.",
+                reference_url=source.url,
+                evidence_count=1,
+                kind="template",
+                target_url=source.url,
+            )
+            nodes.append(node)
+            evidence.append(
+                TechnologyEvidence(
+                    technology_id=node.technology_id,
+                    technology=node.name,
+                    layer=node.layer,
+                    value=node.name,
+                    label="Template déclaré dans le markup",
+                    source="markup-template",
+                    source_url=source.url,
+                    confidence="medium",
+                    details={"matched": template_name, "version": "non exposée", "reference_url": source.url},
+                    kind="template",
+                    target_url=source.url,
+                )
+            )
+    return nodes, evidence
 
 
 def detect_technologies(
@@ -442,6 +624,9 @@ def detect_technologies(
                 if detected_version:
                     break
         version_text = detected_version or "non exposée"
+        version_status = "exact" if detected_version else "not_exposed"
+        version_source = best_match[0] if detected_version else ""
+        kind = signature.kind if signature.kind != "technology" else TECHNOLOGY_KINDS.get(signature.tech_id, "technology")
         node = TechnologyNode(
             technology_id=signature.tech_id,
             name=signature.name,
@@ -452,6 +637,10 @@ def detect_technologies(
             description=signature.description,
             reference_url=signature.reference_url,
             evidence_count=len(matched),
+            kind=kind,
+            version_status=version_status,
+            version_source=version_source,
+            target_url=page.url,
         )
         nodes.append(node)
         evidence_key: set[tuple[str, str, str]] = set()
@@ -473,11 +662,20 @@ def detect_technologies(
                     details={
                         "matched": matched_text,
                         "version": version_text,
+                        "version_status": version_status,
+                        "version_source": version_source,
                         "release_year": signature.release_year,
                         "reference_url": signature.reference_url,
                     },
+                    kind=kind,
+                    version_status=version_status,
+                    version_source=version_source,
+                    target_url=page.url,
                 )
             )
+    template_nodes, template_evidence = _template_detections(page, assets)
+    nodes.extend(template_nodes)
+    evidence.extend(template_evidence)
     findings: list[dict[str, Any]] = []
     layers = {node.layer for node in nodes}
     if nodes:

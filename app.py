@@ -83,7 +83,7 @@ class ReconHandler(BaseHTTPRequestHandler):
             return self._json(
                 {
                     "app": "Vigilis Technology Map",
-                    "version": "1.1.0",
+                    "version": "2.0.0",
                     "technology_sensors": TECH_SENSOR_CATALOG,
                     "sources": [
                         {
@@ -132,6 +132,9 @@ class ReconHandler(BaseHTTPRequestHandler):
                     str(payload.get("url", "")),
                     authorized=bool(payload.get("authorized", False)),
                     include_assets=bool(payload.get("include_assets", True)),
+                    include_subdomains=bool(payload.get("include_subdomains", True)),
+                    include_dns=bool(payload.get("include_dns", True)),
+                    subdomain_limit=int(payload.get("subdomain_limit", 12)),
                 )
             except TargetError as exc:
                 return self._error(str(exc), 422)

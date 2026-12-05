@@ -1,0 +1,29 @@
+import unittest
+from unittest.mock import patch
+
+from recon.surface import discover_surface
+
+
+class SurfaceTests(unittest.TestCase):
+    @patch("recon.surface._get_json")
+    def test_collects_certificate_subdomains_and_dns_records(self, get_json):
+        def fake_json(url):
+            if "crt.sh" in url:
+                return [
+                    {"name_value": "example.com\n*.www.example.com\napi.example.com"},
+                    {"name_value": "outside.invalid"},
+                ]
+            record_type = url.rsplit("type=", 1)[-1]
+            return {"Answer": [{"data": "203.0.113.10" if record_type == "A" else "mail.example.com."}]}
+
+        get_json.side_effect = fake_json
+        surface = discover_surface("example.com", limit=5, include_dns=True)
+
+        self.assertEqual(surface.subdomains, ["api.example.com", "www.example.com"])
+        self.assertGreaterEqual(len(surface.dns_records), 6)
+        self.assertEqual(surface.root_host, "example.com")
+        self.assertEqual(get_json.call_count, 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

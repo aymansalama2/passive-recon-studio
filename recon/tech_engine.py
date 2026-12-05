@@ -7,12 +7,14 @@ from uuid import uuid4
 
 from .models import utc_now
 from .safety import TargetError, normalize_public_url, require_authorization
+from .surface import discover_surface
 from .technology import (
     TechnologyFetchError,
     TechnologyEvidence,
     TechnologyNode,
     TechnologyReport,
     TechnologySensorResult,
+    TechnologyTargetMap,
     detect_technologies,
     fetch_page,
     fetch_same_origin_assets,
@@ -50,6 +52,24 @@ TECH_SENSOR_CATALOG = [
         "method": "Frontend → données",
         "description": "Regroupe les technologies et explique les limites de visibilité publique.",
     },
+    {
+        "source_id": "subdomains",
+        "name": "Sous-domaines passifs",
+        "method": "Certificate Transparency",
+        "description": "Cherche les noms de certificats publics, sans brute-force ni scan de ports.",
+    },
+    {
+        "source_id": "dns",
+        "name": "DNS public",
+        "method": "DNS-over-HTTPS",
+        "description": "Collecte les enregistrements publics A, AAAA, CNAME, MX, NS et TXT du domaine racine.",
+    },
+    {
+        "source_id": "target-maps",
+        "name": "Cartes par URL",
+        "method": "Même moteur par cible",
+        "description": "Construit une carte identique pour l'URL racine et chaque sous-domaine retenu.",
+    },
 ]
 
 
@@ -62,7 +82,16 @@ class TechnologyJobManager:
         self._lock = threading.RLock()
         self._runner = ThreadPoolExecutor(max_workers=3, thread_name_prefix="tech-job")
 
-    def create(self, raw_url: str, *, authorized: bool, include_assets: bool = True) -> TechnologyReport:
+    def create(
+        self,
+        raw_url: str,
+        *,
+        authorized: bool,
+        include_assets: bool = True,
+        include_subdomains: bool = True,
+        include_dns: bool = True,
+        subdomain_limit: int = 12,
+    ) -> TechnologyReport:
         require_authorization(authorized)
         target_url = normalize_public_url(raw_url)
         job_id = f"tech-{uuid4().hex[:10]}"
@@ -71,13 +100,13 @@ class TechnologyJobManager:
             target_url=target_url,
             target_host=(urlsplit(target_url).hostname or "").lower(),
             created_at=utc_now(),
-            mode="URL publique + ressources same-origin" if include_assets else "URL publique uniquement",
+            mode="URL + assets + sous-domaines passifs" if include_subdomains and include_assets else "URL publique + sous-domaines passifs" if include_subdomains else "URL publique + ressources same-origin" if include_assets else "URL publique uniquement",
             sensors=[TechnologySensorResult(**item) for item in TECH_SENSOR_CATALOG],
         )
         with self._lock:
             self._jobs[job_id] = report
             self._cancel_events[job_id] = threading.Event()
-        self._runner.submit(self._run, report, include_assets, self._cancel_events[job_id])
+        self._runner.submit(self._run, report, include_assets, include_subdomains, include_dns, subdomain_limit, self._cancel_events[job_id])
         return report
 
     def get(self, job_id: str) -> TechnologyReport | None:
@@ -112,6 +141,9 @@ class TechnologyJobManager:
                     (TECH_SENSOR_CATALOG[2], 8, "Ressources same-origin analysées."),
                     (TECH_SENSOR_CATALOG[3], 14, "14 signatures comparées."),
                     (TECH_SENSOR_CATALOG[4], 14, "Carte technologique prête."),
+                    (TECH_SENSOR_CATALOG[5], 4, "4 noms de certificats publics."),
+                    (TECH_SENSOR_CATALOG[6], 6, "A, AAAA, MX, NS et TXT observés."),
+                    (TECH_SENSOR_CATALOG[7], 1, "Carte racine prête; les sous-domaines sont illustrés en démo."),
                 ]
             ],
         )
@@ -168,33 +200,102 @@ class TechnologyJobManager:
             self._jobs[report.job_id] = report
         return report
 
-    def _run(self, report: TechnologyReport, include_assets: bool, cancel_event: threading.Event) -> None:
+    def _scan_target(self, target_url: str, include_assets: bool) -> TechnologyTargetMap:
+        target_host = (urlsplit(target_url).hostname or "").lower()
         try:
-            self._set_sensor(report, "page", status="running", started_at=utc_now())
-            page = fetch_page(report.target_url)
-            self._set_sensor(report, "page", status="complete", count=1, note=f"HTTP {page.status} · {page.content_type or 'type non déclaré'}", finished_at=utc_now())
-            report.progress = 25
-            self._set_sensor(report, "markup", status="complete", count=len(page.meta) + 1, note=f"{len(page.resource_urls)} ressources référencées.", started_at=utc_now(), finished_at=utc_now())
-            report.progress = 40
+            page = fetch_page(target_url)
             assets = []
             failures = 0
             if include_assets:
-                self._set_sensor(report, "assets", status="running", started_at=utc_now())
                 assets, failures = fetch_same_origin_assets(page)
-                self._set_sensor(report, "assets", status="complete", count=len(assets), note=f"{len(assets)} ressource(s) lue(s) · {failures} ignorée(s).", finished_at=utc_now())
+            nodes, evidence, findings = detect_technologies(page, assets)
+            warnings = [f"{failures} ressource(s) same-origin ignorée(s)."] if failures else []
+            return TechnologyTargetMap(
+                target_url=page.url,
+                target_host=target_host,
+                status="complete",
+                http_status=page.status,
+                technologies=nodes,
+                evidence=evidence,
+                findings=findings,
+                warnings=warnings,
+            )
+        except (TechnologyFetchError, TargetError) as exc:
+            return TechnologyTargetMap(target_url=target_url, target_host=target_host, status="error", warnings=[str(exc)])
+        except Exception:
+            return TechnologyTargetMap(target_url=target_url, target_host=target_host, status="error", warnings=["Erreur inattendue pendant la lecture de cette URL."])
+
+    def _run(
+        self,
+        report: TechnologyReport,
+        include_assets: bool,
+        include_subdomains: bool,
+        include_dns: bool,
+        subdomain_limit: int,
+        cancel_event: threading.Event,
+    ) -> None:
+        try:
+            self._set_sensor(report, "page", status="running", started_at=utc_now())
+            root_map = self._scan_target(report.target_url, include_assets)
+            if root_map.status != "complete":
+                raise TechnologyFetchError(root_map.warnings[0] if root_map.warnings else "La cible racine n'a pas pu être lue.")
+            report.technologies = root_map.technologies
+            report.evidence = root_map.evidence
+            report.findings = list(root_map.findings)
+            report.targets = [root_map]
+            self._set_sensor(report, "page", status="complete", count=1, note=f"HTTP {root_map.http_status or '—'} · cible racine.", finished_at=utc_now())
+            report.progress = 25
+            self._set_sensor(report, "markup", status="complete", count=len(root_map.evidence), note="Markup, meta, headers et signatures préparés.", started_at=utc_now(), finished_at=utc_now())
+            report.progress = 35
+            if include_assets:
+                assets_count = sum(1 for item in root_map.evidence if item.source in {"asset", "asset-url"})
+                self._set_sensor(report, "assets", status="complete", count=assets_count, note=f"{assets_count} signal(s) issu(s) des ressources same-origin.", started_at=utc_now(), finished_at=utc_now())
             else:
                 self._set_sensor(report, "assets", status="skipped", note="Option désactivée par l'utilisateur.", started_at=utc_now(), finished_at=utc_now())
-            report.progress = 65
-            self._set_sensor(report, "signatures", status="running", started_at=utc_now())
-            nodes, evidence, findings = detect_technologies(page, assets)
-            report.technologies = nodes
-            report.evidence = evidence
-            report.findings = findings
-            self._set_sensor(report, "signatures", status="complete", count=len(nodes), note=f"{len(nodes)} technologies reconnue(s).", finished_at=utc_now())
-            report.progress = 85
-            self._set_sensor(report, "map", status="complete", count=len(nodes), note=f"{len({node.layer for node in nodes})} couches couvertes.", started_at=utc_now(), finished_at=utc_now())
-            if failures:
-                report.warnings.append(f"{failures} ressource(s) same-origin n'ont pas pu être lues.")
+            self._set_sensor(report, "signatures", status="complete", count=len(root_map.technologies), note=f"{len(root_map.technologies)} technologies, bibliothèques ou templates sur la racine.", started_at=utc_now(), finished_at=utc_now())
+            report.progress = 45
+
+            if include_subdomains:
+                self._set_sensor(report, "subdomains", status="running", started_at=utc_now())
+                surface = discover_surface(report.target_host, limit=subdomain_limit, include_dns=include_dns)
+                report.subdomains = surface.subdomains
+                report.dns_records = surface.dns_records
+                report.passive_sources = surface.sources
+                report.warnings.extend(surface.warnings)
+                self._set_sensor(report, "subdomains", status="complete", count=len(surface.subdomains), note=f"{len(surface.subdomains)} sous-domaine(s) issus de sources passives.", finished_at=utc_now())
+                if include_dns:
+                    self._set_sensor(report, "dns", status="complete", count=len(surface.dns_records), note=f"{len(surface.dns_records)} enregistrement(s) DNS public(s).", started_at=utc_now(), finished_at=utc_now())
+                else:
+                    self._set_sensor(report, "dns", status="skipped", note="Option DNS désactivée.", started_at=utc_now(), finished_at=utc_now())
+                report.progress = 55
+
+                scheme = urlsplit(report.target_url).scheme or "https"
+                target_urls = [f"{scheme}://{host}/" for host in surface.subdomains]
+                subdomain_maps: list[TechnologyTargetMap] = []
+                if target_urls and not cancel_event.is_set():
+                    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="subdomain-map") as pool:
+                        futures = [pool.submit(self._scan_target, target_url, include_assets) for target_url in target_urls]
+                        total = len(futures)
+                        for index, future in enumerate(futures, start=1):
+                            if cancel_event.is_set():
+                                break
+                            subdomain_maps.append(future.result())
+                            report.progress = 55 + int((index / total) * 35)
+                report.targets.extend(subdomain_maps)
+                self._set_sensor(report, "target-maps", status="complete", count=len(report.targets), note=f"{len(report.targets)} URL(s) cartographiée(s) avec le même moteur.", started_at=utc_now(), finished_at=utc_now())
+                aggregate_nodes = sum((len(item.technologies) for item in report.targets), 0)
+                self._set_sensor(report, "signatures", count=aggregate_nodes, note=f"{aggregate_nodes} détection(s) sur toutes les cartes.")
+                if surface.subdomains:
+                    report.findings.append({"level": "info", "title": "Sous-domaines passifs cartographiés", "detail": f"{len(surface.subdomains)} nom(s) trouvé(s) via Certificate Transparency; chaque URL a reçu la même carte technologique."})
+                if surface.dns_records:
+                    report.findings.append({"level": "info", "title": "DNS public ajouté à la surface", "detail": f"{len(surface.dns_records)} enregistrement(s) racine sont disponibles dans la trace du rapport."})
+            else:
+                report.subdomains = []
+                self._set_sensor(report, "subdomains", status="skipped", note="Option désactivée par l'utilisateur.", started_at=utc_now(), finished_at=utc_now())
+                self._set_sensor(report, "dns", status="skipped", note="Dépend de la découverte passive des sous-domaines.", started_at=utc_now(), finished_at=utc_now())
+                self._set_sensor(report, "target-maps", status="complete", count=1, note="Carte de l'URL racine uniquement.", started_at=utc_now(), finished_at=utc_now())
+            report.progress = 95
+            self._set_sensor(report, "map", status="complete", count=len(report.targets), note=f"{len(report.targets)} carte(s) · {report.stats()['layers_covered']} couche(s) couvertes.", started_at=utc_now(), finished_at=utc_now())
             report.progress = 100
             report.status = "complete"
             report.completed_at = utc_now()
