@@ -68,6 +68,8 @@ class ReconHandler(BaseHTTPRequestHandler):
         path = unquote(parsed.path)
         if path == "/":
             return self._serve_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+        if path == "/.well-known/appspecific/com.chrome.devtools.json":
+            return self._json({})
         if path.startswith("/static/"):
             relative = path.removeprefix("/static/")
             candidate = (STATIC_DIR / relative).resolve()
