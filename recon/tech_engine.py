@@ -63,7 +63,7 @@ TECH_SENSOR_CATALOG = [
         "source_id": "dns",
         "name": "DNS public",
         "method": "DNS-over-HTTPS",
-        "description": "Collecte les enregistrements publics A, AAAA, CNAME, MX, NS et TXT du domaine racine.",
+        "description": "Collecte les enregistrements publics A, AAAA, CNAME, MX, NS, TXT et PTR des IP observées.",
     },
     {
         "source_id": "target-maps",
