@@ -26,6 +26,7 @@
         <a class="nav-item active" href="#overview"><span class="nav-icon">⌁</span>Vue d’ensemble</a>
         <a class="nav-item" href="#launch"><span class="nav-icon">◎</span>Analyser une URL</a>
         <a class="nav-item" href="#technology-map"><span class="nav-icon">◫</span>Carte techno</a>
+        <a class="nav-item" href="#surface"><span class="nav-icon">⌘</span>Surface</a>
         <a class="nav-item" href="#evidence"><span class="nav-icon">▤</span>Preuves</a>
       </nav>
 
@@ -39,7 +40,7 @@
 
       <div class="sidebar-footer">
         <span class="status-dot"></span>
-        <span>Local · v1.0.0</span>
+        <span>Local · v2.0.0</span>
       </div>
     </aside>
 
@@ -80,7 +81,7 @@
             </div>
             <span class="panel-badge">SAFE SCOPE</span>
           </div>
-          <p class="panel-intro">Entrez une URL publique autorisée. Le moteur lit la page, ses headers et ses ressources du même domaine pour construire la carte technologique.</p>
+          <p class="panel-intro">Entrez une URL publique autorisée. Le moteur lit la page, ses headers et ses ressources du même domaine, puis peut cartographier les sous-domaines trouvés passivement.</p>
           <form id="scan-form">
             <label class="field-label" for="target">URL publique</label>
             <div class="input-wrap">
@@ -88,7 +89,7 @@
               <input id="target" name="target" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com" aria-describedby="target-help">
               <span class="input-state" id="input-state">⌁</span>
             </div>
-            <div class="field-help" id="target-help">HTTP(S) public · sans identifiant ni port personnalisé · page et assets limités.</div>
+            <div class="field-help" id="target-help">HTTP(S) public · sans identifiant ni port personnalisé · pas de brute-force, de scan de ports ou d’authentification.</div>
 
             <div class="options-row">
               <label class="switch-card">
@@ -96,13 +97,33 @@
                 <span class="switch-ui"></span>
                 <span><strong>Ressources same-origin</strong><small>Scripts + styles · maximum 18</small></span>
               </label>
-              <div class="scope-pill"><span class="scope-icon">✓</span><span><strong>Périmètre contrôlé</strong><small>Public · sans login · sans scan</small></span></div>
+              <label class="switch-card">
+                <input id="include-subdomains" type="checkbox" checked>
+                <span class="switch-ui"></span>
+                <span><strong>Sous-domaines passifs</strong><small>Certificate Transparency · maximum 20</small></span>
+              </label>
             </div>
+            <div class="options-row surface-options">
+              <label class="switch-card">
+                <input id="include-dns" type="checkbox" checked>
+                <span class="switch-ui"></span>
+                <span><strong>DNS public</strong><small>A · AAAA · CNAME · MX · NS · TXT</small></span>
+              </label>
+              <label class="limit-card" for="subdomain-limit">
+                <span><strong>Limite de sous-domaines</strong><small>Cartes identiques par URL</small></span>
+                <select id="subdomain-limit" aria-label="Limite de sous-domaines">
+                  <option value="5">05</option>
+                  <option value="12" selected>12</option>
+                  <option value="20">20</option>
+                </select>
+              </label>
+            </div>
+            <div class="scope-pill"><span class="scope-icon">✓</span><span><strong>Périmètre contrôlé</strong><small>Public · lecture seule · sources CT/DNS</small></span></div>
 
             <label class="consent-row">
               <input id="authorized" type="checkbox">
               <span class="check-ui"></span>
-              <span>Je confirme être autorisé à analyser cette URL publique et ses ressources du même domaine.</span>
+              <span>Je confirme être autorisé à analyser cette URL publique, ses ressources same-origin et les sous-domaines publics découverts.</span>
             </label>
             <div class="form-actions">
               <button class="primary-button" id="launch-button" type="submit"><span>⌁</span> Construire la carte <b>↗</b></button>
@@ -142,6 +163,8 @@
         <div class="metric-card accent-violet"><div class="metric-icon">⌘</div><div><span>Versions exposées</span><strong id="metric-versions">—</strong><small id="metric-host-note">Détectées avec une preuve</small></div></div>
         <div class="metric-card accent-amber"><div class="metric-icon">◌</div><div><span>Couches couvertes</span><strong id="metric-layers">—</strong><small id="metric-source-note">Frontend → données</small></div></div>
         <div class="metric-card accent-coral"><div class="metric-icon">!</div><div><span>À vérifier</span><strong id="metric-alerts">—</strong><small id="metric-alert-note">Observations contextuelles</small></div></div>
+        <div class="metric-card accent-teal"><div class="metric-icon">⌂</div><div><span>URLs cartographiées</span><strong id="metric-targets">—</strong><small id="metric-target-note">Même carte pour chaque URL</small></div></div>
+        <div class="metric-card accent-violet"><div class="metric-icon">⌁</div><div><span>Sous-domaines trouvés</span><strong id="metric-subdomains">—</strong><small id="metric-subdomain-note">Certificate Transparency</small></div></div>
       </section>
 
       <section class="content-grid">
@@ -165,13 +188,33 @@
         </div>
       </section>
 
+      <section class="panel surface-panel" id="surface">
+        <div class="panel-heading evidence-heading">
+          <div><span class="section-kicker">06 / SURFACE PASSIVE</span><h2>Une carte identique pour chaque URL</h2></div>
+          <span class="map-note" id="surface-note">Aucune surface analysée</span>
+        </div>
+        <p class="panel-intro surface-intro">Les noms viennent de sources publiques passives. Sélectionnez une URL pour afficher sa carte, ses bibliothèques, ses templates et ses versions visibles.</p>
+        <div class="surface-grid">
+          <div>
+            <div class="subsection-label">CIBLES DÉCOUVERTES</div>
+            <div class="target-list" id="target-list"><div class="table-empty">Les URLs cartographiées apparaîtront ici.</div></div>
+          </div>
+          <div>
+            <div class="subsection-label">DNS PUBLIC DU DOMAINE RACINE</div>
+            <div class="table-wrap dns-wrap"><table class="evidence-table dns-table"><thead><tr><th>Type</th><th>Valeur</th></tr></thead><tbody id="dns-body"><tr><td colspan="2"><div class="table-empty">Aucun enregistrement DNS.</div></td></tr></tbody></table></div>
+            <div class="subsection-label sources-label">SOURCES PASSIVES</div>
+            <div class="surface-sources" id="surface-sources"><span class="source-badge">Aucune source</span></div>
+          </div>
+        </div>
+      </section>
+
       <section class="panel evidence-panel" id="evidence">
         <div class="panel-heading evidence-heading">
-          <div><span class="section-kicker">06 / TRACEABILITÉ</span><h2>Preuves et références</h2></div>
+          <div><span class="section-kicker">07 / TRACEABILITÉ</span><h2>Preuves et références</h2></div>
           <div class="export-actions"><button class="export-button" id="export-json" disabled>JSON <span>↓</span></button><button class="export-button" id="export-csv" disabled>CSV <span>↓</span></button><button class="export-button featured" id="export-html" disabled>Rapport HTML <span>↗</span></button></div>
         </div>
         <div class="evidence-toolbar"><div class="search-box"><span>⌕</span><input id="evidence-search" type="search" placeholder="Filtrer les signaux…"></div><div class="filter-group" id="filter-group"><button class="filter-chip active" data-filter="all">Toutes <b id="filter-all-count">0</b></button><button class="filter-chip" data-filter="frontend">Frontend <b id="filter-frontend-count">0</b></button><button class="filter-chip" data-filter="backend">Backend <b id="filter-backend-count">0</b></button><button class="filter-chip" data-filter="data">Données <b id="filter-data-count">0</b></button><button class="filter-chip" data-filter="infrastructure">Infra <b id="filter-infrastructure-count">0</b></button><button class="filter-chip" data-filter="security">Sécurité <b id="filter-security-count">0</b></button></div></div>
-        <div class="table-wrap"><table class="evidence-table"><thead><tr><th>Technologie · version</th><th>Couche</th><th>Signal</th><th>Confiance</th><th>Observé</th><th></th></tr></thead><tbody id="evidence-body"><tr><td colspan="6"><div class="table-empty">Les preuves apparaîtront après la cartographie.</div></td></tr></tbody></table></div>
+        <div class="table-wrap"><table class="evidence-table"><thead><tr><th>Technologie · version</th><th>Type</th><th>Couche</th><th>Signal / statut</th><th>Confiance</th><th>Observé</th><th></th></tr></thead><tbody id="evidence-body"><tr><td colspan="7"><div class="table-empty">Les preuves apparaîtront après la cartographie.</div></td></tr></tbody></table></div>
         <div class="table-footer"><span id="table-count">0 élément</span><span>Les valeurs sont dédupliquées par catégorie, source et contenu.</span></div>
       </section>
 
@@ -179,6 +222,6 @@
     </main>
   </div>
 
-  <dialog id="evidence-dialog" class="evidence-dialog"><div class="dialog-head"><div><span class="section-kicker">DÉTAIL DE LA PREUVE</span><h2 id="dialog-title">Preuve</h2></div><button id="dialog-close" class="dialog-close" type="button">×</button></div><div class="dialog-content"><div class="detail-row"><span>Valeur</span><strong id="dialog-value"></strong></div><div class="detail-row"><span>Source</span><strong id="dialog-source"></strong></div><div class="detail-row"><span>Méthode</span><strong id="dialog-label"></strong></div><div class="detail-row"><span>Horodatage</span><strong id="dialog-date"></strong></div><pre id="dialog-details">{}</pre><a id="dialog-link" class="dialog-link" href="#" target="_blank" rel="noreferrer">Ouvrir la source ↗</a></div></dialog>
+  <dialog id="evidence-dialog" class="evidence-dialog"><div class="dialog-head"><div><span class="section-kicker">DÉTAIL DE LA PREUVE</span><h2 id="dialog-title">Preuve</h2></div><button id="dialog-close" class="dialog-close" type="button">×</button></div><div class="dialog-content"><div class="detail-row"><span>Valeur</span><strong id="dialog-value"></strong></div><div class="detail-row"><span>Type</span><strong id="dialog-kind"></strong></div><div class="detail-row"><span>Version</span><strong id="dialog-version"></strong></div><div class="detail-row"><span>Source</span><strong id="dialog-source"></strong></div><div class="detail-row"><span>Méthode</span><strong id="dialog-label"></strong></div><div class="detail-row"><span>Horodatage</span><strong id="dialog-date"></strong></div><pre id="dialog-details">{}</pre><a id="dialog-link" class="dialog-link" href="#" target="_blank" rel="noreferrer">Ouvrir la source ↗</a></div></dialog>
 </body>
 </html>

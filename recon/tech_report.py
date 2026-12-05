@@ -15,15 +15,19 @@ def json_bytes(report: TechnologyReport) -> bytes:
 def csv_bytes(report: TechnologyReport) -> bytes:
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["technology", "layer", "value", "source", "source_url", "confidence", "release_year", "reference_url", "observed_at"])
+    writer.writerow(["target_url", "technology", "kind", "layer", "value", "source", "source_url", "confidence", "version_status", "version_source", "release_year", "reference_url", "observed_at"])
     for item in report.evidence:
         writer.writerow([
+            item.target_url,
             item.technology,
+            item.kind,
             item.layer,
             item.value,
             item.source,
             item.source_url,
             item.confidence,
+            item.version_status,
+            item.version_source,
             item.details.get("release_year", ""),
             item.details.get("reference_url", ""),
             item.observed_at,
@@ -34,8 +38,8 @@ def csv_bytes(report: TechnologyReport) -> bytes:
 def html_bytes(report: TechnologyReport) -> bytes:
     stats = report.stats()
     tech_rows = "".join(
-        f"<tr><td><strong>{escape(node.name)}</strong></td><td>{escape(node.layer)}</td>"
-        f"<td class='mono'>{escape(node.version)}</td><td>{node.release_year or '—'}</td>"
+        f"<tr><td><strong>{escape(node.name)}</strong></td><td>{escape(node.kind)}</td><td>{escape(node.layer)}</td>"
+        f"<td class='mono'>{escape(node.version)}</td><td>{escape(node.version_status)}</td><td>{node.release_year or '—'}</td>"
         f"<td><span class='confidence {escape(node.confidence)}'>{escape(node.confidence)}</span></td>"
         f"<td><a href='{escape(node.reference_url)}'>{escape(node.reference_url)}</a></td></tr>"
         for node in report.technologies
@@ -45,10 +49,19 @@ def html_bytes(report: TechnologyReport) -> bytes:
         for item in report.findings
     ) or "<li>Aucune observation complémentaire.</li>"
     evidence_rows = "".join(
-        f"<tr><td>{escape(item.technology)}</td><td>{escape(item.layer)}</td><td class='mono'>{escape(item.value)}</td>"
-        f"<td>{escape(item.source)}</td><td>{escape(item.confidence)}</td><td><a href='{escape(item.source_url)}'>preuve ↗</a></td></tr>"
+        f"<tr><td>{escape(item.target_url)}</td><td>{escape(item.technology)}</td><td>{escape(item.kind)}</td><td>{escape(item.layer)}</td><td class='mono'>{escape(item.value)}</td>"
+        f"<td>{escape(item.source)}</td><td>{escape(item.version_status)}</td><td>{escape(item.confidence)}</td><td><a href='{escape(item.source_url)}'>preuve ↗</a></td></tr>"
         for item in report.evidence[:700]
     )
+    target_rows = "".join(
+        f"<tr><td><strong>{escape(target.target_host)}</strong></td><td><a href='{escape(target.target_url)}'>{escape(target.target_url)}</a></td>"
+        f"<td>{escape(target.status)}</td><td>{len(target.technologies)}</td><td>{len(target.evidence)}</td></tr>"
+        for target in report.targets
+    ) or "<tr><td colspan='5'>Aucune carte secondaire.</td></tr>"
+    dns_rows = "".join(
+        f"<tr><td>{escape(record.get('host', ''))}</td><td>{escape(record.get('type', ''))}</td><td class='mono'>{escape(record.get('value', ''))}</td><td><a href='{escape(record.get('source_url', ''))}'>source ↗</a></td></tr>"
+        for record in report.dns_records
+    ) or "<tr><td colspan='4'>Aucun enregistrement DNS collecté.</td></tr>"
     document = f"""<!doctype html>
 <html lang='fr'><head><meta charset='utf-8'><title>Carte technologique — {escape(report.target_host)}</title>
 <style>
@@ -64,8 +77,10 @@ footer{{margin-top:34px;font-size:12px;color:#7d8b99}}
 <h1>Carte technologique de {escape(report.target_host)}</h1><p>{escape(report.target_url)} · {escape(report.created_at)} · {escape(report.mode)}</p>
 <div class='grid'><div class='metric'><b>{stats['technologies']}</b>technologies</div><div class='metric'><b>{stats['versions']}</b>versions exposées</div><div class='metric'><b>{stats['layers_covered']}</b>couches</div><div class='metric'><b>{stats['total_evidence']}</b>preuves</div><div class='metric'><b>{stats['assets']}</b>assets same-origin</div></div>
 <h2>Observations</h2><ul>{finding_rows}</ul>
-<h2>Carte A → Z</h2><table><thead><tr><th>Technologie</th><th>Couche</th><th>Version observée</th><th>Année catalogue</th><th>Confiance</th><th>Référence officielle</th></tr></thead><tbody>{tech_rows}</tbody></table>
-<h2>Preuves et références de détection</h2><table><thead><tr><th>Technologie</th><th>Couche</th><th>Valeur</th><th>Signal</th><th>Confiance</th><th>Source</th></tr></thead><tbody>{evidence_rows}</tbody></table>
+<h2>Cartes identiques par URL</h2><table><thead><tr><th>Hôte</th><th>URL</th><th>Statut</th><th>Technologies</th><th>Preuves</th></tr></thead><tbody>{target_rows}</tbody></table>
+<h2>Carte A → Z</h2><table><thead><tr><th>Technologie</th><th>Type</th><th>Couche</th><th>Version observée</th><th>Statut version</th><th>Année catalogue</th><th>Confiance</th><th>Référence officielle</th></tr></thead><tbody>{tech_rows}</tbody></table>
+<h2>Preuves et références de détection</h2><table><thead><tr><th>URL cible</th><th>Technologie</th><th>Type</th><th>Couche</th><th>Valeur</th><th>Signal</th><th>Statut version</th><th>Confiance</th><th>Source</th></tr></thead><tbody>{evidence_rows}</tbody></table>
+<h2>DNS public du domaine racine</h2><table><thead><tr><th>Hôte</th><th>Type</th><th>Valeur</th><th>Source</th></tr></thead><tbody>{dns_rows}</tbody></table>
 <footer>L’année catalogue indique l’apparition publique connue de la technologie, pas l’année d’installation sur le site. Une base de données interne ne doit pas être devinée depuis une page publique.</footer>
 </main></body></html>"""
     return document.encode("utf-8")

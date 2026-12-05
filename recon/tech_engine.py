@@ -15,6 +15,7 @@ from .technology import (
     TechnologyReport,
     TechnologySensorResult,
     TechnologyTargetMap,
+    TECHNOLOGY_KINDS,
     detect_technologies,
     fetch_page,
     fetch_same_origin_assets,
@@ -143,7 +144,7 @@ class TechnologyJobManager:
                     (TECH_SENSOR_CATALOG[4], 14, "Carte technologique prête."),
                     (TECH_SENSOR_CATALOG[5], 4, "4 noms de certificats publics."),
                     (TECH_SENSOR_CATALOG[6], 6, "A, AAAA, MX, NS et TXT observés."),
-                    (TECH_SENSOR_CATALOG[7], 1, "Carte racine prête; les sous-domaines sont illustrés en démo."),
+                    (TECH_SENSOR_CATALOG[7], 3, "3 cartes identiques illustrées pour la racine et deux sous-domaines."),
                 ]
             ],
         )
@@ -164,9 +165,11 @@ class TechnologyJobManager:
             ("webpack", "Webpack", "tooling", "5.94.0", 2012, "medium", "Bundler détecté dans les bundles ou marqueurs de runtime.", "https://webpack.js.org/concepts/"),
         ]
         for item in demo_nodes:
+            version_status = "exact" if item[3] != "non exposée" else "not_exposed"
             report.technologies.append(
                 TechnologyNode(
-                    technology_id=item[0], name=item[1], layer=item[2], version=item[3], release_year=item[4], confidence=item[5], description=item[6], reference_url=item[7], evidence_count=1
+                    technology_id=item[0], name=item[1], layer=item[2], version=item[3], release_year=item[4], confidence=item[5], description=item[6], reference_url=item[7], evidence_count=1,
+                    kind=TECHNOLOGY_KINDS.get(item[0], "technology"), version_status=version_status, version_source="demo-evidence" if version_status == "exact" else "", target_url=report.target_url,
                 )
             )
         evidence_specs = [
@@ -186,9 +189,12 @@ class TechnologyJobManager:
             ("Webpack", "tooling", "5.94.0", "asset", "webpack-runtime", "medium"),
         ]
         for technology, layer, version, source, matched, confidence in evidence_specs:
+            version_status = "exact" if version != "non exposée" else "not_exposed"
             report.evidence.append(
                 TechnologyEvidence(
-                    technology_id=technology.lower().replace(" ", "-"), technology=technology, layer=layer, value=f"{technology} · {version}", label=f"{technology} détecté ({source})", source=source, source_url=report.target_url, confidence=confidence, details={"matched": matched, "version": version, "release_year": next((node.release_year for node in report.technologies if node.name == technology), None), "reference_url": next((node.reference_url for node in report.technologies if node.name == technology), "")}
+                    technology_id=technology.lower().replace(" ", "-"), technology=technology, layer=layer, value=f"{technology} · {version}", label=f"{technology} détecté ({source})", source=source, source_url=report.target_url, confidence=confidence,
+                    details={"matched": matched, "version": version, "version_status": version_status, "release_year": next((node.release_year for node in report.technologies if node.name == technology), None), "reference_url": next((node.reference_url for node in report.technologies if node.name == technology), "")},
+                    kind=TECHNOLOGY_KINDS.get(technology.lower().replace(" ", "-"), "technology"), version_status=version_status, version_source=source if version_status == "exact" else "", target_url=report.target_url,
                 )
             )
         report.findings = [
@@ -196,6 +202,27 @@ class TechnologyJobManager:
             {"level": "note", "title": "Versions avec preuve", "detail": "Les versions exposées proviennent d'un chemin d'asset, d'un header ou d'un marqueur public; les autres restent non exposées."},
             {"level": "warning", "title": "Base interne non prouvée", "detail": "Une page publique ne permet pas de déduire fiablement PostgreSQL, MySQL ou MongoDB sans fuite explicite."},
         ]
+        def demo_map(target_url: str, nodes: list[TechnologyNode], evidence: list[TechnologyEvidence], findings: list[dict[str, str]]) -> TechnologyTargetMap:
+            cloned_nodes = [TechnologyNode(**{**node.as_dict(), "target_url": target_url}) for node in nodes]
+            cloned_evidence = [TechnologyEvidence(**{**item.as_dict(), "target_url": target_url, "source_url": target_url}) for item in evidence]
+            return TechnologyTargetMap(target_url=target_url, target_host=urlsplit(target_url).hostname or "", status="complete", http_status=200, technologies=cloned_nodes, evidence=cloned_evidence, findings=findings)
+
+        report.targets = [
+            demo_map(report.target_url, report.technologies, report.evidence, list(report.findings)),
+            demo_map("https://api.demo.orbit-labs.example/", report.technologies[:6], report.evidence[:6], [{"level": "info", "title": "Carte API identique", "detail": "La même logique de détection est appliquée à cette URL publique découverte passivement."}]),
+            demo_map("https://cdn.demo.orbit-labs.example/", [node for node in report.technologies if node.kind in {"library", "framework", "cdn", "hosting"}], [item for item in report.evidence if item.kind in {"library", "framework", "cdn", "hosting"}], [{"level": "info", "title": "Carte CDN identique", "detail": "La cible secondaire est affichée séparément avec ses propres signaux et son statut."}]),
+        ]
+        report.subdomains = ["api.demo.orbit-labs.example", "cdn.demo.orbit-labs.example"]
+        report.dns_records = [
+            {"host": report.target_host, "type": "A", "value": "203.0.113.10", "source": "Démo DNS public", "source_url": "https://dns.google/resolve?name=demo.orbit-labs.example&type=A"},
+            {"host": report.target_host, "type": "MX", "value": "10 mail.demo.orbit-labs.example.", "source": "Démo DNS public", "source_url": "https://dns.google/resolve?name=demo.orbit-labs.example&type=MX"},
+            {"host": report.target_host, "type": "TXT", "value": "v=demo1", "source": "Démo DNS public", "source_url": "https://dns.google/resolve?name=demo.orbit-labs.example&type=TXT"},
+        ]
+        report.passive_sources = [
+            {"id": "crt-sh", "name": "Certificate Transparency", "method": "crt.sh", "description": "Noms de certificats publics illustrés en mode démo."},
+            {"id": "dns-google", "name": "DNS public", "method": "DNS-over-HTTPS", "description": "Enregistrements publics illustrés en mode démo."},
+        ]
+        report.findings.append({"level": "info", "title": "Surface passive illustrée", "detail": "Deux sous-domaines et trois enregistrements DNS sont affichés dans la démo; une analyse réelle ne conserve que les observations publiques."})
         with self._lock:
             self._jobs[report.job_id] = report
         return report
