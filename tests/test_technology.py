@@ -2,6 +2,7 @@ import unittest
 
 from recon.safety import TargetError, normalize_public_url
 from recon.tech_engine import TechnologyJobManager
+from recon.tech_report import csv_bytes, html_bytes
 from recon.technology import FetchedPage, detect_technologies
 
 
@@ -69,6 +70,11 @@ class TechnologyTests(unittest.TestCase):
             self.assertEqual(report.status, "complete")
             self.assertGreaterEqual(report.stats()["technologies"], 10)
             self.assertGreaterEqual(report.stats()["layers_covered"], 5)
+            self.assertEqual(report.stats()["target_maps"], 3)
+            self.assertGreaterEqual(report.stats()["exact_versions"], 10)
+            self.assertGreaterEqual(report.stats()["libraries"], 5)
+            self.assertIn("api.demo.orbit-labs.example", html_bytes(report).decode("utf-8"))
+            self.assertIn("cdn.demo.orbit-labs.example", csv_bytes(report).decode("utf-8-sig"))
         finally:
             manager.shutdown()
 

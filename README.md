@@ -6,10 +6,14 @@ Vigilis Technology Map Studio est une application locale d’intelligence techno
 
 L’application répond à la question : « Quelles technologies ce site expose-t-il publiquement ? » Elle observe la réponse HTTP, les en-têtes, les cookies sous forme de noms uniquement, les balises HTML, les générateurs, les chemins de scripts/styles et, sur option, jusqu’à 18 ressources du même domaine.
 
+La surface passive peut aussi consulter Certificate Transparency pour trouver des sous-domaines publics et DNS-over-HTTPS pour les enregistrements A, AAAA, CNAME, MX, NS et TXT du domaine racine. Chaque URL racine ou secondaire reçoit sa propre carte avec les mêmes capteurs. Aucun brute-force DNS, scan de ports, authentification ou test intrusif n’est effectué.
+
 Chaque détection contient :
 
 - le nom de la technologie et sa couche ;
 - la version lorsqu’elle est réellement exposée par un signal public ;
+- le type observé : framework, bibliothèque, CMS, runtime, template, CDN, hébergement ou service ;
+- le statut `exact` ou `not_exposed` de la version et la source qui l’a prouvée ;
 - l’année d’apparition publique connue dans le catalogue local ;
 - le niveau de confiance ;
 - le signal observé et son URL ;
@@ -24,6 +28,9 @@ L’année catalogue ne signifie pas que le site utilise cette technologie depui
 - vérification de la résolution publique pour réduire le risque de requête vers une adresse privée ;
 - analyse des headers HTTP et de la page publique ;
 - analyse optionnelle des ressources scripts/styles du même domaine, limitée et sans authentification ;
+- découverte passive de sous-domaines par Certificate Transparency, avec limite configurable ;
+- consultation DNS publique du domaine racine ;
+- carte identique sélectionnable pour chaque URL découverte ;
 - catalogue A→Z de signatures pour WordPress, React, Next.js, Vue, Angular, jQuery, Bootstrap, PHP, Node.js, Express, Django, Laravel, Nginx, Apache, Cloudflare, Vercel, Firebase, Supabase, GraphQL, Vite, Webpack, Analytics, Sentry, Stripe, Auth0 et d’autres couches ;
 - carte visuelle par couches ;
 - preuves horodatées, déduplication, recherche et filtres ;
@@ -62,7 +69,7 @@ Les clés ne sont jamais renvoyées à l’interface ni enregistrées dans le ra
 
 ```text
 POST /api/technology/jobs
-{"url":"https://example.com","authorized":true,"include_assets":true}
+{"url":"https://example.com","authorized":true,"include_assets":true,"include_subdomains":true,"include_dns":true,"subdomain_limit":12}
 
 GET /api/technology/jobs/{job_id}
 GET /api/technology/jobs/{job_id}/export.json
@@ -81,7 +88,7 @@ recon/models.py        modèle Evidence / SourceResult / ReconReport
 recon/report.py        exports JSON, CSV et HTML
 recon/technology.py    récupération contrôlée et signatures technologiques
 recon/tech_engine.py   jobs, progression et carte technologique
-recon/tech_report.py   exports de la carte technologique
+recon/tech_report.py   exports de la carte technologique, toutes les cibles et leurs preuves
 static/                interface web responsive
 tests/                 tests unitaires sans réseau
 ```
