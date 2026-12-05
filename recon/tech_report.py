@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import csv
+import io
+import json
+from html import escape
+
+from .technology import TechnologyReport
+
+
+def json_bytes(report: TechnologyReport) -> bytes:
+    return json.dumps(report.as_dict(), ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def csv_bytes(report: TechnologyReport) -> bytes:
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["technology", "layer", "value", "source", "source_url", "confidence", "release_year", "reference_url", "observed_at"])
+    for item in report.evidence:
+        writer.writerow([
+            item.technology,
+            item.layer,
+            item.value,
+            item.source,
+            item.source_url,
+            item.confidence,
+            item.details.get("release_year", ""),
+            item.details.get("reference_url", ""),
+            item.observed_at,
+        ])
+    return output.getvalue().encode("utf-8-sig")
+
+
+def html_bytes(report: TechnologyReport) -> bytes:
+    stats = report.stats()
+    tech_rows = "".join(
+        f"<tr><td><strong>{escape(node.name)}</strong></td><td>{escape(node.layer)}</td>"
+        f"<td class='mono'>{escape(node.version)}</td><td>{node.release_year or '—'}</td>"
+        f"<td><span class='confidence {escape(node.confidence)}'>{escape(node.confidence)}</span></td>"
+        f"<td><a href='{escape(node.reference_url)}'>{escape(node.reference_url)}</a></td></tr>"
+        for node in report.technologies
+    ) or "<tr><td colspan='6'>Aucune technologie reconnue.</td></tr>"
+    finding_rows = "".join(
+        f"<li><strong>{escape(item.get('title', 'Observation'))}</strong> — {escape(item.get('detail', ''))}</li>"
+        for item in report.findings
+    ) or "<li>Aucune observation complémentaire.</li>"
+    evidence_rows = "".join(
+        f"<tr><td>{escape(item.technology)}</td><td>{escape(item.layer)}</td><td class='mono'>{escape(item.value)}</td>"
+        f"<td>{escape(item.source)}</td><td>{escape(item.confidence)}</td><td><a href='{escape(item.source_url)}'>preuve ↗</a></td></tr>"
+        for item in report.evidence[:700]
+    )
+    document = f"""<!doctype html>
+<html lang='fr'><head><meta charset='utf-8'><title>Carte technologique — {escape(report.target_host)}</title>
+<style>
+body{{font-family:Inter,Segoe UI,Arial,sans-serif;color:#172737;background:#f3f7fb;margin:0;padding:36px}}
+main{{max-width:1240px;margin:auto;background:#fff;padding:38px;border-radius:20px;box-shadow:0 12px 40px #18324a16}}
+h1{{font-size:32px;margin:0 0 6px}}h2{{margin-top:34px;color:#145c73}}p{{color:#5e6d7e}}a{{color:#0b7a78;text-decoration:none}}
+.grid{{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:24px 0}}.metric{{background:#edf8f7;padding:16px;border-radius:14px}}.metric b{{display:block;font-size:25px;color:#0c766c}}
+table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{text-align:left;padding:10px;border-bottom:1px solid #e7edf2;vertical-align:top}}th{{color:#536678;background:#f7fafc}}
+.mono{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all}}.confidence{{padding:4px 8px;border-radius:999px;background:#edf2f5;font-size:11px}}.confidence.high{{background:#dcf7ea;color:#177148}}.confidence.medium{{background:#fff4d8;color:#8d6518}}.confidence.low{{background:#eef0ff;color:#5a58a0}}
+footer{{margin-top:34px;font-size:12px;color:#7d8b99}}
+</style></head><body><main>
+<p style='letter-spacing:.14em;text-transform:uppercase;font-size:11px;color:#0e8b80;font-weight:700'>Vigilis · Technology Map</p>
+<h1>Carte technologique de {escape(report.target_host)}</h1><p>{escape(report.target_url)} · {escape(report.created_at)} · {escape(report.mode)}</p>
+<div class='grid'><div class='metric'><b>{stats['technologies']}</b>technologies</div><div class='metric'><b>{stats['versions']}</b>versions exposées</div><div class='metric'><b>{stats['layers_covered']}</b>couches</div><div class='metric'><b>{stats['total_evidence']}</b>preuves</div><div class='metric'><b>{stats['assets']}</b>assets same-origin</div></div>
+<h2>Observations</h2><ul>{finding_rows}</ul>
+<h2>Carte A → Z</h2><table><thead><tr><th>Technologie</th><th>Couche</th><th>Version observée</th><th>Année catalogue</th><th>Confiance</th><th>Référence officielle</th></tr></thead><tbody>{tech_rows}</tbody></table>
+<h2>Preuves et références de détection</h2><table><thead><tr><th>Technologie</th><th>Couche</th><th>Valeur</th><th>Signal</th><th>Confiance</th><th>Source</th></tr></thead><tbody>{evidence_rows}</tbody></table>
+<footer>L’année catalogue indique l’apparition publique connue de la technologie, pas l’année d’installation sur le site. Une base de données interne ne doit pas être devinée depuis une page publique.</footer>
+</main></body></html>"""
+    return document.encode("utf-8")

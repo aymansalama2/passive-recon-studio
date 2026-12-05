@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#071420">
+  <title>Passive Recon Studio</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/tech-map.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark"><span></span><span></span><span></span></div>
+        <div>
+          <div class="brand-name">VIGILIS</div>
+          <div class="brand-subtitle">Technology Map Studio</div>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Navigation principale">
+        <a class="nav-item active" href="#overview"><span class="nav-icon">⌁</span>Vue d’ensemble</a>
+        <a class="nav-item" href="#launch"><span class="nav-icon">◎</span>Analyser une URL</a>
+        <a class="nav-item" href="#technology-map"><span class="nav-icon">◫</span>Carte techno</a>
+        <a class="nav-item" href="#evidence"><span class="nav-icon">▤</span>Preuves</a>
+      </nav>
+
+      <div class="sidebar-note">
+        <div class="note-pulse"></div>
+        <div>
+          <strong>Mode autorisé</strong>
+          <p>Collecte publique, lecture seule et traçable.</p>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <span class="status-dot"></span>
+        <span>Local · v1.0.0</span>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div class="breadcrumb"><span>WORKSPACE</span><i>/</i><strong>PUBLIC SURFACE</strong></div>
+        <div class="topbar-actions">
+          <span class="secure-label"><span class="tiny-lock">⌁</span> Données non persistées en ligne</span>
+          <button class="avatar" aria-label="Profil local">AS</button>
+        </div>
+      </header>
+
+      <section class="hero" id="overview">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-line"></span>TECHNOLOGY INTELLIGENCE · A→Z</div>
+          <h1>Voir toute la stack,<br><em>sans deviner.</em></h1>
+          <p class="hero-lead">Une carte structurée des technologies visibles d’un site, du frontend aux données, avec versions, années catalogue et références.</p>
+          <div class="hero-chips">
+            <span class="hero-chip"><span class="chip-dot teal"></span>URL publique</span>
+            <span class="hero-chip"><span class="chip-dot violet"></span>Frontend → données</span>
+            <span class="hero-chip"><span class="chip-dot amber"></span>Versions prouvées</span>
+          </div>
+        </div>
+        <div class="hero-orbit" aria-hidden="true">
+          <div class="orbit orbit-a"></div>
+          <div class="orbit orbit-b"></div>
+          <div class="orbit-core"><span>STACK</span><small>PUBLIC</small></div>
+          <span class="orbit-node node-a">UI</span><span class="orbit-node node-b">API</span><span class="orbit-node node-c">DB</span>
+        </div>
+      </section>
+
+      <section class="workspace-grid" id="launch">
+        <div class="panel scan-panel">
+          <div class="panel-heading">
+            <div>
+              <span class="section-kicker">01 / CIBLE</span>
+              <h2>Analyser une URL</h2>
+            </div>
+            <span class="panel-badge">SAFE SCOPE</span>
+          </div>
+          <p class="panel-intro">Entrez une URL publique autorisée. Le moteur lit la page, ses headers et ses ressources du même domaine pour construire la carte technologique.</p>
+          <form id="scan-form">
+            <label class="field-label" for="target">URL publique</label>
+            <div class="input-wrap">
+              <span class="input-prefix">↗</span>
+              <input id="target" name="target" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com" aria-describedby="target-help">
+              <span class="input-state" id="input-state">⌁</span>
+            </div>
+            <div class="field-help" id="target-help">HTTP(S) public · sans identifiant ni port personnalisé · page et assets limités.</div>
+
+            <div class="options-row">
+              <label class="switch-card">
+                <input id="include-assets" type="checkbox" checked>
+                <span class="switch-ui"></span>
+                <span><strong>Ressources same-origin</strong><small>Scripts + styles · maximum 18</small></span>
+              </label>
+              <div class="scope-pill"><span class="scope-icon">✓</span><span><strong>Périmètre contrôlé</strong><small>Public · sans login · sans scan</small></span></div>
+            </div>
+
+            <label class="consent-row">
+              <input id="authorized" type="checkbox">
+              <span class="check-ui"></span>
+              <span>Je confirme être autorisé à analyser cette URL publique et ses ressources du même domaine.</span>
+            </label>
+            <div class="form-actions">
+              <button class="primary-button" id="launch-button" type="submit"><span>⌁</span> Construire la carte <b>↗</b></button>
+              <button class="ghost-button" id="demo-button" type="button">Voir la démo <span>→</span></button>
+            </div>
+            <div class="form-message" id="form-message" role="status"></div>
+          </form>
+        </div>
+
+        <div class="panel sources-panel" id="methods">
+          <div class="panel-heading compact">
+            <div>
+              <span class="section-kicker">02 / MÉTHODES</span>
+              <h2>Capteurs activés</h2>
+            </div>
+            <span class="source-count" id="source-count">—</span>
+          </div>
+          <p class="panel-intro">Chaque capteur produit un signal, une référence et un niveau de confiance distincts.</p>
+          <div class="source-list" id="source-list" aria-live="polite">
+            <div class="source-loading"><span class="spinner"></span> Chargement du catalogue…</div>
+          </div>
+          <div class="source-footer"><span class="legend-dot"></span> Lecture publique · <span class="legend-muted">aucune authentification envoyée</span></div>
+        </div>
+      </section>
+
+      <section class="run-status panel hidden" id="run-status" aria-live="polite">
+        <div class="run-status-top">
+          <div class="run-title-wrap"><span class="run-pulse" id="run-pulse"></span><div><span class="section-kicker">CARTOGRAPHIE EN COURS</span><h2 id="run-title">Préparation de la carte</h2></div></div>
+          <div class="run-meta"><span id="run-mode">strict passive</span><strong id="run-percent">0%</strong></div>
+        </div>
+        <div class="progress-track"><span id="progress-bar"></span></div>
+        <div class="run-bottom"><span id="run-detail">Initialisation des sources…</span><button class="cancel-button" id="cancel-button" type="button">Arrêter</button></div>
+      </section>
+
+      <section class="metrics-grid" id="metrics">
+        <div class="metric-card accent-teal"><div class="metric-icon">✦</div><div><span>Technologies</span><strong id="metric-technologies">—</strong><small id="metric-evidence-note">En attente d’une URL</small></div></div>
+        <div class="metric-card accent-violet"><div class="metric-icon">⌘</div><div><span>Versions exposées</span><strong id="metric-versions">—</strong><small id="metric-host-note">Détectées avec une preuve</small></div></div>
+        <div class="metric-card accent-amber"><div class="metric-icon">◌</div><div><span>Couches couvertes</span><strong id="metric-layers">—</strong><small id="metric-source-note">Frontend → données</small></div></div>
+        <div class="metric-card accent-coral"><div class="metric-icon">!</div><div><span>À vérifier</span><strong id="metric-alerts">—</strong><small id="metric-alert-note">Observations contextuelles</small></div></div>
+      </section>
+
+      <section class="content-grid">
+        <div class="panel findings-panel">
+          <div class="panel-heading compact"><div><span class="section-kicker">03 / SYNTHÈSE</span><h2>Observations</h2></div><span class="info-icon">i</span></div>
+          <div class="findings-list" id="findings-list"><div class="empty-state"><div class="empty-icon">◌</div><strong>Votre synthèse apparaîtra ici</strong><p>Entrez une URL ou ouvrez la démo pour voir les observations.</p></div></div>
+        </div>
+        <div class="panel distribution-panel">
+          <div class="panel-heading compact"><div><span class="section-kicker">04 / RÉPARTITION</span><h2>Couches de la stack</h2></div><span class="info-icon">i</span></div>
+          <div class="distribution-body"><div class="donut" id="donut"><div><strong id="donut-total">—</strong><span>technos</span></div></div><div class="legend-list" id="category-legend"><div class="legend-empty">Aucune donnée à répartir.</div></div></div>
+        </div>
+      </section>
+
+      <section class="panel tech-map-panel" id="technology-map">
+        <div class="panel-heading evidence-heading">
+          <div><span class="section-kicker">05 / CARTE A → Z</span><h2>Architecture technologique observée</h2></div>
+          <span class="map-note" id="map-note">Aucune URL analysée</span>
+        </div>
+        <div class="tech-map-grid" id="tech-map-grid">
+          <div class="map-empty"><div class="empty-icon">◫</div><strong>La carte de la stack apparaîtra ici</strong><p>Frontend, backend, données, infrastructure, sécurité et outillage.</p></div>
+        </div>
+      </section>
+
+      <section class="panel evidence-panel" id="evidence">
+        <div class="panel-heading evidence-heading">
+          <div><span class="section-kicker">06 / TRACEABILITÉ</span><h2>Preuves et références</h2></div>
+          <div class="export-actions"><button class="export-button" id="export-json" disabled>JSON <span>↓</span></button><button class="export-button" id="export-csv" disabled>CSV <span>↓</span></button><button class="export-button featured" id="export-html" disabled>Rapport HTML <span>↗</span></button></div>
+        </div>
+        <div class="evidence-toolbar"><div class="search-box"><span>⌕</span><input id="evidence-search" type="search" placeholder="Filtrer les signaux…"></div><div class="filter-group" id="filter-group"><button class="filter-chip active" data-filter="all">Toutes <b id="filter-all-count">0</b></button><button class="filter-chip" data-filter="frontend">Frontend <b id="filter-frontend-count">0</b></button><button class="filter-chip" data-filter="backend">Backend <b id="filter-backend-count">0</b></button><button class="filter-chip" data-filter="data">Données <b id="filter-data-count">0</b></button><button class="filter-chip" data-filter="infrastructure">Infra <b id="filter-infrastructure-count">0</b></button><button class="filter-chip" data-filter="security">Sécurité <b id="filter-security-count">0</b></button></div></div>
+        <div class="table-wrap"><table class="evidence-table"><thead><tr><th>Technologie · version</th><th>Couche</th><th>Signal</th><th>Confiance</th><th>Observé</th><th></th></tr></thead><tbody id="evidence-body"><tr><td colspan="6"><div class="table-empty">Les preuves apparaîtront après la cartographie.</div></td></tr></tbody></table></div>
+        <div class="table-footer"><span id="table-count">0 élément</span><span>Les valeurs sont dédupliquées par catégorie, source et contenu.</span></div>
+      </section>
+
+      <footer class="app-footer"><span>VIGILIS / TECHNOLOGY MAP STUDIO</span><span>Lecture publique · usage défensif · 2026</span></footer>
+    </main>
+  </div>
+
+  <dialog id="evidence-dialog" class="evidence-dialog"><div class="dialog-head"><div><span class="section-kicker">DÉTAIL DE LA PREUVE</span><h2 id="dialog-title">Preuve</h2></div><button id="dialog-close" class="dialog-close" type="button">×</button></div><div class="dialog-content"><div class="detail-row"><span>Valeur</span><strong id="dialog-value"></strong></div><div class="detail-row"><span>Source</span><strong id="dialog-source"></strong></div><div class="detail-row"><span>Méthode</span><strong id="dialog-label"></strong></div><div class="detail-row"><span>Horodatage</span><strong id="dialog-date"></strong></div><pre id="dialog-details">{}</pre><a id="dialog-link" class="dialog-link" href="#" target="_blank" rel="noreferrer">Ouvrir la source ↗</a></div></dialog>
+</body>
+</html>

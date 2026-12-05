@@ -1,0 +1,91 @@
+# Vigilis Technology Map Studio
+
+Vigilis Technology Map Studio est une application locale d’intelligence technologique défensive. Elle accepte une URL publique autorisée et construit une carte de la stack visible du site, du frontend au backend, aux données, à l’infrastructure, à la sécurité, à l’analytics et à l’outillage.
+
+## Rôle de l’application
+
+L’application répond à la question : « Quelles technologies ce site expose-t-il publiquement ? » Elle observe la réponse HTTP, les en-têtes, les cookies sous forme de noms uniquement, les balises HTML, les générateurs, les chemins de scripts/styles et, sur option, jusqu’à 18 ressources du même domaine.
+
+Chaque détection contient :
+
+- le nom de la technologie et sa couche ;
+- la version lorsqu’elle est réellement exposée par un signal public ;
+- l’année d’apparition publique connue dans le catalogue local ;
+- le niveau de confiance ;
+- le signal observé et son URL ;
+- une référence officielle vers la documentation du fournisseur.
+
+L’année catalogue ne signifie pas que le site utilise cette technologie depuis cette année. Une base de données interne comme PostgreSQL, MySQL ou MongoDB n’est jamais devinée sans indice public explicite.
+
+## Fonctions principales
+
+- saisie et validation d’une URL HTTP(S) publique ;
+- blocage des IP, domaines locaux, ports personnalisés, identifiants et redirections hors domaine ;
+- vérification de la résolution publique pour réduire le risque de requête vers une adresse privée ;
+- analyse des headers HTTP et de la page publique ;
+- analyse optionnelle des ressources scripts/styles du même domaine, limitée et sans authentification ;
+- catalogue A→Z de signatures pour WordPress, React, Next.js, Vue, Angular, jQuery, Bootstrap, PHP, Node.js, Express, Django, Laravel, Nginx, Apache, Cloudflare, Vercel, Firebase, Supabase, GraphQL, Vite, Webpack, Analytics, Sentry, Stripe, Auth0 et d’autres couches ;
+- carte visuelle par couches ;
+- preuves horodatées, déduplication, recherche et filtres ;
+- export JSON, CSV et rapport HTML autonome ;
+- mode démonstration local sans requête vers une URL réelle.
+
+L’ancienne collecte OSINT passive par domaine reste disponible dans l’API historique `/api/jobs`, mais l’interface principale est désormais dédiée à la cartographie technologique par URL.
+
+## Démarrage
+
+Prérequis : Python 3.11 ou plus récent. L’application utilise uniquement la bibliothèque standard Python.
+
+Depuis ce dossier :
+
+```powershell
+python app.py
+```
+
+Puis ouvrir [http://127.0.0.1:8765](http://127.0.0.1:8765).
+
+Le bouton « Voir la démo » permet de vérifier l’interface sans accès réseau. Pour une analyse réelle, entrer une URL autorisée, laisser l’analyse des ressources same-origin activée si nécessaire, cocher la confirmation d’autorisation puis construire la carte.
+
+## Sources API optionnelles
+
+Définir uniquement les clés nécessaires dans l’environnement du processus :
+
+```powershell
+$env:VIRUSTOTAL_API_KEY = "..."
+$env:SECURITYTRAILS_API_KEY = "..."
+python app.py
+```
+
+Les clés ne sont jamais renvoyées à l’interface ni enregistrées dans le rapport.
+
+## API technologique
+
+```text
+POST /api/technology/jobs
+{"url":"https://example.com","authorized":true,"include_assets":true}
+
+GET /api/technology/jobs/{job_id}
+GET /api/technology/jobs/{job_id}/export.json
+GET /api/technology/jobs/{job_id}/export.csv
+GET /api/technology/jobs/{job_id}/export.html
+```
+
+## Architecture
+
+```text
+app.py                 serveur HTTP local et API JSON
+recon/safety.py        validation du périmètre public
+recon/sources.py       collecteurs indépendants et garde-fous HTTPS
+recon/engine.py        jobs, parallélisme, déduplication et observations
+recon/models.py        modèle Evidence / SourceResult / ReconReport
+recon/report.py        exports JSON, CSV et HTML
+recon/technology.py    récupération contrôlée et signatures technologiques
+recon/tech_engine.py   jobs, progression et carte technologique
+recon/tech_report.py   exports de la carte technologique
+static/                interface web responsive
+tests/                 tests unitaires sans réseau
+```
+
+## Limites et bonnes pratiques
+
+Les signatures peuvent être incomplètes ou produire des faux positifs lorsque le site masque sa stack. Un résultat n’est pas une preuve de vulnérabilité. Il faut vérifier la propriété de l’URL, respecter les conditions d’utilisation du site, limiter le périmètre aux actifs autorisés et ne jamais utiliser les résultats pour contacter ou tester un tiers sans autorisation explicite.
