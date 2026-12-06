@@ -77,6 +77,8 @@ class TechnologyTests(unittest.TestCase):
             self.assertGreaterEqual(report.stats()["libraries"], 5)
             self.assertIn("api.demo.orbit-labs.example", html_bytes(report).decode("utf-8"))
             self.assertIn("cdn.demo.orbit-labs.example", csv_bytes(report).decode("utf-8-sig"))
+            self.assertIn("Contrôles de posture défensive", html_bytes(report).decode("utf-8"))
+            self.assertIn("security-finding", csv_bytes(report).decode("utf-8-sig"))
         finally:
             manager.shutdown()
 

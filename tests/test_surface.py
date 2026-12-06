@@ -23,7 +23,8 @@ class SurfaceTests(unittest.TestCase):
         self.assertTrue(any(item["host"] == "api.example.com" and item["relation"] == "certificate-name" for item in surface.related_domains))
         self.assertGreaterEqual(len(surface.dns_records), 6)
         self.assertEqual(surface.root_host, "example.com")
-        self.assertEqual(get_json.call_count, 7)
+        self.assertGreaterEqual(get_json.call_count, 7)
+        self.assertTrue(any(item["relation"] == "shared-public-ip" for item in surface.related_domains))
 
     @patch("recon.surface._get_json")
     def test_missing_reverse_dns_answer_does_not_abort_surface(self, get_json):

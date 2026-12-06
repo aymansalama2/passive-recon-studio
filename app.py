@@ -85,7 +85,7 @@ class ReconHandler(BaseHTTPRequestHandler):
             return self._json(
                 {
                     "app": "Vigilis Technology Map",
-                    "version": "2.0.0",
+                    "version": "2.1.0",
                     "technology_sensors": TECH_SENSOR_CATALOG,
                     "sources": [
                         {

@@ -100,6 +100,7 @@ class TechnologyTargetMap:
     evidence: list[TechnologyEvidence] = field(default_factory=list)
     findings: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    security: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -111,6 +112,7 @@ class TechnologyTargetMap:
             "evidence": [item.as_dict() for item in self.evidence],
             "findings": self.findings,
             "warnings": self.warnings,
+            "security": self.security,
         }
 
 
@@ -140,6 +142,14 @@ class TechnologyReport:
         maps = self.targets or [TechnologyTargetMap(self.target_url, self.target_host, self.status, technologies=self.technologies, evidence=self.evidence)]
         nodes = [node for target in maps for node in target.technologies]
         evidence = [item for target in maps for item in target.evidence]
+        security_profiles = [target.security for target in maps if target.security]
+        security_findings = [
+            finding
+            for profile in security_profiles
+            for finding in profile.get("findings", [])
+            if finding.get("severity") in {"high", "medium", "low"}
+        ]
+        root_security = maps[0].security if maps and maps[0].security else {}
         for node in nodes:
             layer_counts[node.layer] = layer_counts.get(node.layer, 0) + 1
         return {
@@ -151,7 +161,10 @@ class TechnologyReport:
             "templates": sum(1 for node in nodes if node.kind == "template"),
             "layers_covered": len(layer_counts),
             "assets": sum(1 for sensor in self.sensors if sensor.source_id == "assets" for _ in range(sensor.count)),
-            "alerts": sum(1 for item in self.findings if item.get("level") == "warning"),
+            "alerts": sum(1 for item in self.findings if item.get("level") == "warning") + len(security_findings),
+            "security_findings": len(security_findings),
+            "security_score": root_security.get("score"),
+            "security_grade": root_security.get("grade"),
             "layers": layer_counts,
             "target_maps": len(self.targets),
             "subdomains_found": len(self.subdomains),
@@ -279,7 +292,7 @@ class _SameHostRedirectHandler(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch_page(url: str, *, max_bytes: int = 4_000_000) -> FetchedPage:
+def fetch_page(url: str, *, max_bytes: int = 4_000_000, timeout: float = 18.0) -> FetchedPage:
     normalized = normalize_public_url(url)
     host = (urlsplit(normalized).hostname or "").lower()
     _resolve_public_addresses(host)
@@ -294,7 +307,7 @@ def fetch_page(url: str, *, max_bytes: int = 4_000_000) -> FetchedPage:
         method="GET",
     )
     try:
-        with opener.open(request, timeout=18) as response:
+        with opener.open(request, timeout=timeout) as response:
             final_url = response.geturl()
             final_host = (urlsplit(final_url).hostname or "").lower()
             if final_host != host:
@@ -302,7 +315,14 @@ def fetch_page(url: str, *, max_bytes: int = 4_000_000) -> FetchedPage:
             payload = response.read(max_bytes + 1)
             if len(payload) > max_bytes:
                 raise TechnologyFetchError("La page dépasse la taille maximale autorisée.")
-            headers = {str(key).lower(): str(value) for key, value in response.headers.items()}
+            headers: dict[str, str] = {}
+            for key, value in response.headers.items():
+                lowered = str(key).lower()
+                text_value = str(value)
+                if lowered == "set-cookie" and lowered in headers:
+                    headers[lowered] += "\n" + text_value
+                else:
+                    headers[lowered] = text_value
             content_type = headers.get("content-type", "")
             charset_match = re.search(r"charset=([^;\s]+)", content_type, re.I)
             encoding = charset_match.group(1).strip('"') if charset_match else "utf-8"

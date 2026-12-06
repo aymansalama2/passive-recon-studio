@@ -6,7 +6,9 @@ Vigilis Technology Map Studio est une application locale d’intelligence techno
 
 L’application répond à la question : « Quelles technologies ce site expose-t-il publiquement ? » Elle observe la réponse HTTP, les en-têtes, les cookies sous forme de noms uniquement, les balises HTML, les générateurs, les chemins de scripts/styles et, sur option, jusqu’à 18 ressources du même domaine.
 
-La surface passive peut aussi consulter Certificate Transparency pour trouver des sous-domaines publics et DNS-over-HTTPS pour les enregistrements A, AAAA, CNAME, MX, NS, TXT et PTR des IP observées. L’interface affiche séparément les domaines liés par certificat, cible CNAME ou reverse DNS, puis cartographie les sous-domaines autorisés avec les mêmes capteurs. Aucun reverse-IP exhaustif de tiers, brute-force DNS, scan de ports, authentification ou test intrusif n’est effectué : une relation publique ne prouve pas une propriété commune ni un serveur exclusif.
+La surface passive peut aussi consulter Certificate Transparency pour trouver des sous-domaines publics et DNS-over-HTTPS pour les enregistrements A, AAAA, CNAME, MX, NS, TXT, CAA, SOA, DMARC et PTR des IP observées. Les noms CT retenus peuvent être comparés, dans une limite de 50, avec leurs réponses A/AAAA/CNAME publiques afin de signaler une éventuelle infrastructure partagée; cette relation ne prouve ni une propriété commune ni un serveur exclusif. Aucun reverse-IP exhaustif de tiers, brute-force DNS, scan de ports, authentification ou test intrusif n’est effectué.
+
+La version 2.1 ajoute un capteur de posture défensive par URL. Il vérifie en lecture seule les en-têtes HSTS/CSP/X-Content-Type-Options/Referrer-Policy/Permissions-Policy, la protection contre l’encadrement, les attributs Secure/HttpOnly/SameSite des cookies sans collecter leurs valeurs, les bannières, CORS et références mixed-content, puis réalise un handshake TLS avec validation système. Sur la racine uniquement, il lit aussi les chemins publics standard `/.well-known/security.txt`, `/robots.txt` et `/sitemap.xml`. Les contrôles DNS signalent les lacunes SPF/DMARC/CAA lorsque les données publiques le permettent. Chaque observation contient une sévérité, une preuve, une méthode, une recommandation et un horodatage; il s’agit d’une revue de posture, pas d’un scan de vulnérabilités ni d’une validation d’exploit.
 
 Chaque détection contient :
 
@@ -30,7 +32,9 @@ L’année catalogue ne signifie pas que le site utilise cette technologie depui
 - analyse optionnelle des ressources scripts/styles du même domaine, limitée et sans authentification ;
 - découverte passive de sous-domaines par Certificate Transparency, avec limite configurable ;
 - affichage des domaines liés publiquement par certificats, CNAME et reverse DNS ;
-- consultation DNS publique du domaine racine ;
+- corrélation bornée des A/AAAA/CNAME publics des noms CT avec la cible racine ;
+- consultation DNS publique du domaine racine, de DMARC, CAA, SOA et reverse DNS ;
+- posture défensive par carte URL: headers, cookies, CORS, mixed-content, TLS/certificat et fichiers well-known ;
 - carte identique sélectionnable pour chaque URL découverte ;
 - catalogue A→Z de signatures pour WordPress, React, Next.js, Vue, Angular, jQuery, Bootstrap, PHP, Node.js, Express, Django, Laravel, Nginx, Apache, Cloudflare, Vercel, Firebase, Supabase, GraphQL, Vite, Webpack, Analytics, Sentry, Stripe, Auth0 et d’autres couches ;
 - carte visuelle par couches ;
@@ -87,7 +91,8 @@ recon/sources.py       collecteurs indépendants et garde-fous HTTPS
 recon/engine.py        jobs, parallélisme, déduplication et observations
 recon/models.py        modèle Evidence / SourceResult / ReconReport
 recon/report.py        exports JSON, CSV et HTML
-recon/technology.py    récupération contrôlée et signatures technologiques
+recon/technology.py    récupération contrôlée, signatures et métadonnées HTTP
+recon/security.py      contrôles publics HTTP/TLS/DNS et recommandations défensives
 recon/tech_engine.py   jobs, progression et carte technologique
 recon/tech_report.py   exports de la carte technologique, toutes les cibles et leurs preuves
 static/                interface web responsive

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from .models import utc_now
 from .safety import TargetError, normalize_public_url, require_authorization
+from .security import assess_dns_posture, assess_public_posture, demo_security_profile, merge_dns_posture
 from .surface import discover_surface
 from .technology import (
     TechnologyFetchError,
@@ -63,7 +64,13 @@ TECH_SENSOR_CATALOG = [
         "source_id": "dns",
         "name": "DNS public",
         "method": "DNS-over-HTTPS",
-        "description": "Collecte les enregistrements publics A, AAAA, CNAME, MX, NS, TXT et PTR des IP observées.",
+        "description": "Collecte les enregistrements publics A, AAAA, CNAME, MX, NS, TXT, CAA, DMARC, SOA et PTR.",
+    },
+    {
+        "source_id": "security",
+        "name": "Posture défensive",
+        "method": "HTTP + TLS + DNS",
+        "description": "Contrôles publics de sécurité: headers, cookies, TLS, CORS, fichiers well-known et hygiène DNS.",
     },
     {
         "source_id": "target-maps",
@@ -144,7 +151,8 @@ class TechnologyJobManager:
                     (TECH_SENSOR_CATALOG[4], 14, "Carte technologique prête."),
                     (TECH_SENSOR_CATALOG[5], 4, "4 noms de certificats publics."),
                     (TECH_SENSOR_CATALOG[6], 6, "A, AAAA, MX, NS et TXT observés."),
-                    (TECH_SENSOR_CATALOG[7], 3, "3 cartes identiques illustrées pour la racine et deux sous-domaines."),
+                    (TECH_SENSOR_CATALOG[7], 6, "Headers, cookies, TLS et DNS vérifiés en lecture seule."),
+                    (TECH_SENSOR_CATALOG[8], 3, "3 cartes identiques illustrées pour la racine et deux sous-domaines."),
                 ]
             ],
         )
@@ -205,7 +213,7 @@ class TechnologyJobManager:
         def demo_map(target_url: str, nodes: list[TechnologyNode], evidence: list[TechnologyEvidence], findings: list[dict[str, str]]) -> TechnologyTargetMap:
             cloned_nodes = [TechnologyNode(**{**node.as_dict(), "target_url": target_url}) for node in nodes]
             cloned_evidence = [TechnologyEvidence(**{**item.as_dict(), "target_url": target_url, "source_url": target_url}) for item in evidence]
-            return TechnologyTargetMap(target_url=target_url, target_host=urlsplit(target_url).hostname or "", status="complete", http_status=200, technologies=cloned_nodes, evidence=cloned_evidence, findings=findings)
+            return TechnologyTargetMap(target_url=target_url, target_host=urlsplit(target_url).hostname or "", status="complete", http_status=200, technologies=cloned_nodes, evidence=cloned_evidence, findings=findings, security=demo_security_profile(target_url))
 
         report.targets = [
             demo_map(report.target_url, report.technologies, report.evidence, list(report.findings)),
@@ -233,7 +241,7 @@ class TechnologyJobManager:
             self._jobs[report.job_id] = report
         return report
 
-    def _scan_target(self, target_url: str, include_assets: bool) -> TechnologyTargetMap:
+    def _scan_target(self, target_url: str, include_assets: bool, *, inspect_public_files: bool = False) -> TechnologyTargetMap:
         target_host = (urlsplit(target_url).hostname or "").lower()
         try:
             page = fetch_page(target_url)
@@ -243,6 +251,19 @@ class TechnologyJobManager:
                 assets, failures = fetch_same_origin_assets(page)
             nodes, evidence, findings = detect_technologies(page, assets)
             warnings = [f"{failures} ressource(s) same-origin ignorée(s)."] if failures else []
+            try:
+                security = assess_public_posture(page, inspect_public_files=inspect_public_files, include_tls=True)
+            except Exception as exc:  # pragma: no cover - filet de sécurité pour une pile TLS locale
+                security = {
+                    "score": None,
+                    "grade": "—",
+                    "findings": [],
+                    "checks": [],
+                    "tls": {"status": "unavailable", "error_type": type(exc).__name__},
+                    "endpoints": [],
+                    "method": "Contrôles de posture indisponibles; la cartographie technologique reste disponible.",
+                }
+                warnings.append("Contrôles de posture défensive indisponibles pour cette URL.")
             return TechnologyTargetMap(
                 target_url=page.url,
                 target_host=target_host,
@@ -252,6 +273,7 @@ class TechnologyJobManager:
                 evidence=evidence,
                 findings=findings,
                 warnings=warnings,
+                security=security,
             )
         except (TechnologyFetchError, TargetError) as exc:
             return TechnologyTargetMap(target_url=target_url, target_host=target_host, status="error", warnings=[str(exc)])
@@ -269,7 +291,7 @@ class TechnologyJobManager:
     ) -> None:
         try:
             self._set_sensor(report, "page", status="running", started_at=utc_now())
-            root_map = self._scan_target(report.target_url, include_assets)
+            root_map = self._scan_target(report.target_url, include_assets, inspect_public_files=True)
             if root_map.status != "complete":
                 raise TechnologyFetchError(root_map.warnings[0] if root_map.warnings else "La cible racine n'a pas pu être lue.")
             report.technologies = root_map.technologies
@@ -287,6 +309,8 @@ class TechnologyJobManager:
                 self._set_sensor(report, "assets", status="skipped", note="Option désactivée par l'utilisateur.", started_at=utc_now(), finished_at=utc_now())
             self._set_sensor(report, "signatures", status="complete", count=len(root_map.technologies), note=f"{len(root_map.technologies)} technologies, bibliothèques ou templates sur la racine.", started_at=utc_now(), finished_at=utc_now())
             report.progress = 45
+            self._set_sensor(report, "security", status="complete", count=len(root_map.security.get("checks", [])), note=f"Posture {root_map.security.get('grade', '—')} · {len(root_map.security.get('findings', []))} observation(s) à examiner.", started_at=utc_now(), finished_at=utc_now())
+            report.progress = 50
 
             if include_subdomains:
                 self._set_sensor(report, "subdomains", status="running", started_at=utc_now())
@@ -296,6 +320,8 @@ class TechnologyJobManager:
                 report.dns_records = surface.dns_records
                 report.passive_sources = surface.sources
                 report.warnings.extend(surface.warnings)
+                if include_dns:
+                    root_map.security = merge_dns_posture(root_map.security, assess_dns_posture(report.target_host, surface.dns_records))
                 self._set_sensor(report, "subdomains", status="complete", count=len(surface.subdomains), note=f"{len(surface.subdomains)} sous-domaine(s) cartographiables · {len(surface.related_domains)} domaine(s) lié(s) public(s).", finished_at=utc_now())
                 if include_dns:
                     self._set_sensor(report, "dns", status="complete", count=len(surface.dns_records), note=f"{len(surface.dns_records)} enregistrement(s) DNS public(s).", started_at=utc_now(), finished_at=utc_now())
@@ -308,7 +334,7 @@ class TechnologyJobManager:
                 subdomain_maps: list[TechnologyTargetMap] = []
                 if target_urls and not cancel_event.is_set():
                     with ThreadPoolExecutor(max_workers=3, thread_name_prefix="subdomain-map") as pool:
-                        futures = [pool.submit(self._scan_target, target_url, include_assets) for target_url in target_urls]
+                        futures = [pool.submit(self._scan_target, target_url, include_assets, inspect_public_files=False) for target_url in target_urls]
                         total = len(futures)
                         for index, future in enumerate(futures, start=1):
                             if cancel_event.is_set():

@@ -28,6 +28,7 @@
         <a class="nav-item" href="#launch"><span class="nav-icon">◎</span>Analyser une URL</a>
         <a class="nav-item" href="#technology-map"><span class="nav-icon">◫</span>Carte techno</a>
         <a class="nav-item" href="#surface"><span class="nav-icon">⌘</span>Surface</a>
+        <a class="nav-item" href="#security"><span class="nav-icon">◉</span>Posture</a>
         <a class="nav-item" href="#evidence"><span class="nav-icon">▤</span>Preuves</a>
       </nav>
 
@@ -41,7 +42,7 @@
 
       <div class="sidebar-footer">
         <span class="status-dot"></span>
-        <span>Local · v2.0.0</span>
+         <span>Local · v2.1.0</span>
       </div>
     </aside>
 
@@ -167,6 +168,7 @@
         <div class="metric-card accent-teal"><div class="metric-icon">⌂</div><div><span>URLs cartographiées</span><strong id="metric-targets">—</strong><small id="metric-target-note">Même carte pour chaque URL</small></div></div>
         <div class="metric-card accent-violet"><div class="metric-icon">⌁</div><div><span>Sous-domaines trouvés</span><strong id="metric-subdomains">—</strong><small id="metric-subdomain-note">Certificate Transparency</small></div></div>
         <div class="metric-card accent-amber"><div class="metric-icon">⌘</div><div><span>Domaines liés publics</span><strong id="metric-related">—</strong><small id="metric-related-note">Certificats · CNAME · PTR</small></div></div>
+        <div class="metric-card accent-coral"><div class="metric-icon">◉</div><div><span>Posture défensive</span><strong id="metric-security-score">—</strong><small id="metric-security-note">HTTP · TLS · DNS</small></div></div>
       </section>
 
       <section class="content-grid">
@@ -212,9 +214,24 @@
         </div>
       </section>
 
+      <section class="panel security-panel" id="security">
+        <div class="panel-heading evidence-heading">
+          <div><span class="section-kicker">07 / POSTURE DÉFENSIVE</span><h2>Contrôles HTTP · TLS · DNS</h2></div>
+          <span class="map-note" id="security-note">Aucune posture analysée</span>
+        </div>
+        <p class="panel-intro surface-intro">Contrôles publics et non intrusifs : en-têtes, cookies sans valeur, TLS, CORS, fichiers standards et hygiène DNS. Un signal à examiner n’est pas une preuve d’exploitabilité.</p>
+        <div class="security-summary" id="security-summary"><div class="security-score"><strong>—</strong><span>Score racine</span></div><div class="security-summary-copy"><strong>En attente d’une URL</strong><span>La posture sera calculée après la cartographie.</span></div></div>
+        <div class="security-grid">
+          <div><div class="subsection-label">CONTRÔLES OBSERVÉS</div><div class="security-checks" id="security-checks"><div class="table-empty">Les contrôles apparaîtront ici.</div></div></div>
+          <div><div class="subsection-label">OBSERVATIONS À EXAMINER</div><div class="security-findings" id="security-findings"><div class="table-empty">Aucune observation de posture.</div></div></div>
+        </div>
+        <div class="subsection-label security-endpoints-label">FICHIERS PUBLICS STANDARDS</div>
+        <div class="security-endpoints" id="security-endpoints"><span class="source-badge">Aucun fichier observé</span></div>
+      </section>
+
       <section class="panel evidence-panel" id="evidence">
         <div class="panel-heading evidence-heading">
-          <div><span class="section-kicker">07 / TRACEABILITÉ</span><h2>Preuves et références</h2></div>
+          <div><span class="section-kicker">08 / TRACEABILITÉ</span><h2>Preuves et références</h2></div>
           <div class="export-actions"><button class="export-button" id="export-json" disabled>JSON <span>↓</span></button><button class="export-button" id="export-csv" disabled>CSV <span>↓</span></button><button class="export-button featured" id="export-html" disabled>Rapport HTML <span>↗</span></button></div>
         </div>
         <div class="evidence-toolbar"><div class="search-box"><span>⌕</span><input id="evidence-search" type="search" placeholder="Filtrer les signaux…"></div><div class="filter-group" id="filter-group"><button class="filter-chip active" data-filter="all">Toutes <b id="filter-all-count">0</b></button><button class="filter-chip" data-filter="frontend">Frontend <b id="filter-frontend-count">0</b></button><button class="filter-chip" data-filter="backend">Backend <b id="filter-backend-count">0</b></button><button class="filter-chip" data-filter="data">Données <b id="filter-data-count">0</b></button><button class="filter-chip" data-filter="infrastructure">Infra <b id="filter-infrastructure-count">0</b></button><button class="filter-chip" data-filter="security">Sécurité <b id="filter-security-count">0</b></button></div></div>

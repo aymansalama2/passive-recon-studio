@@ -37,6 +37,7 @@ function renderMetrics(report) {
   setText("#metric-targets", stats.target_maps ?? maps.length ?? "—"); setText("#metric-subdomains", subdomains); setText("#metric-related", related);
   setText("#metric-evidence-note", stats.total_evidence ? stats.total_evidence + " signaux dédupliqués" : "En attente d’une URL"); setText("#metric-host-note", stats.exact_versions ? "Versions explicitement exposées" : "Aucune version exacte encore"); setText("#metric-source-note", (stats.libraries ?? 0) + " bibliothèques · " + (stats.templates ?? 0) + " templates"); setText("#metric-alert-note", stats.alerts ? "Limites à examiner" : "Aucune alerte de couverture");
   setText("#metric-target-note", maps.length > 1 ? "Racine + sous-domaines" : "Carte de l’URL racine"); setText("#metric-subdomain-note", report.passive_sources?.length ? "Sources publiques passives" : "Découverte désactivée"); setText("#metric-related-note", related ? "Certificats · CNAME · PTR" : "Aucune relation publique");
+  setText("#metric-security-score", stats.security_score ?? "—"); setText("#metric-security-note", stats.security_grade ? "Grade " + stats.security_grade + " · contrôles publics" : "HTTP · TLS · DNS");
 }
 
 function renderFindings(findings) {
@@ -66,12 +67,26 @@ function renderSurface(report) {
   const maps = targetMaps(report); const selected = viewReport(report)?.target_url;
   const related = report.related_domains || [];
   setText("#surface-note", maps.length ? maps.length + " URL(s) · " + (report.subdomains?.length || 0) + " sous-domaine(s) · " + related.length + " domaine(s) lié(s)" : "Aucune surface analysée");
-  $("#target-list").innerHTML = maps.length ? maps.map((target) => "<button type=\"button\" class=\"target-card " + (target.target_url === selected ? "active " : "") + (target.status === "error" ? "error" : "") + "\" data-target-url=\"" + escapeHtml(target.target_url) + "\"><span class=\"target-card-top\"><strong>" + escapeHtml(target.target_host || target.target_url) + "</strong><span class=\"target-card-status\">" + escapeHtml(target.status) + "</span></span><span class=\"target-card-url\">" + escapeHtml(target.target_url) + "</span><span class=\"target-card-meta\"><span><b>" + (target.technologies?.length || 0) + "</b> éléments</span><span><b>" + (target.evidence?.length || 0) + "</b> preuves</span>" + (target.http_status ? "<span>HTTP <b>" + target.http_status + "</b></span>" : "") + "</span></button>").join("") : "<div class=\"table-empty\">Les URLs cartographiées apparaîtront ici.</div>";
+  $("#target-list").innerHTML = maps.length ? maps.map((target) => "<button type=\"button\" class=\"target-card " + (target.target_url === selected ? "active " : "") + (target.status === "error" ? "error" : "") + "\" data-target-url=\"" + escapeHtml(target.target_url) + "\"><span class=\"target-card-top\"><strong>" + escapeHtml(target.target_host || target.target_url) + "</strong><span class=\"target-card-status\">" + escapeHtml(target.status) + "</span></span><span class=\"target-card-url\">" + escapeHtml(target.target_url) + "</span><span class=\"target-card-meta\"><span><b>" + (target.technologies?.length || 0) + "</b> éléments</span><span><b>" + (target.evidence?.length || 0) + "</b> preuves</span>" + (target.http_status ? "<span>HTTP <b>" + target.http_status + "</b></span>" : "") + (target.security?.grade ? "<span>Posture <b>" + escapeHtml(target.security.grade) + "</b></span>" : "") + "</span></button>").join("") : "<div class=\"table-empty\">Les URLs cartographiées apparaîtront ici.</div>";
   const dns = report.dns_records || [];
   $("#dns-body").innerHTML = dns.length ? dns.slice(0, 300).map((record) => "<tr><td><span class=\"category-tag\">" + escapeHtml(record.type) + "</span></td><td class=\"value-cell\">" + escapeHtml(record.value) + "</td></tr>").join("") : "<tr><td colspan=\"2\"><div class=\"table-empty\">Aucun enregistrement DNS collecté.</div></td></tr>";
   const sources = report.passive_sources || [];
   $("#surface-sources").innerHTML = sources.length ? sources.map((source) => "<span class=\"source-badge\" title=\"" + escapeHtml(source.description) + "\">" + escapeHtml(source.name) + " · " + escapeHtml(source.method) + "</span>").join("") : "<span class=\"source-badge\">Aucune source passive</span>";
   $("#related-body").innerHTML = related.length ? related.slice(0, 500).map((item) => "<tr><td class=\"value-cell\">" + escapeHtml(item.host) + "</td><td><span class=\"category-tag\">" + escapeHtml(item.relation) + "</span><br><small class=\"version-hidden\">" + escapeHtml(item.detail || item.source || "Source publique") + "</small></td></tr>").join("") : "<tr><td colspan=\"2\"><div class=\"table-empty\">Aucun domaine lié public.</div></td></tr>";
+}
+
+function renderSecurity(report) {
+  const posture = viewReport(report)?.security || {};
+  const findings = posture.findings || [];
+  const checks = posture.checks || [];
+  const score = posture.score ?? "—";
+  const grade = posture.grade || "—";
+  setText("#security-note", posture.grade ? "Grade " + posture.grade + " · " + score + "/100" : "Aucune posture analysée");
+  $("#security-summary").innerHTML = posture.grade ? "<div class=\"security-score grade-" + escapeHtml(grade) + "\"><strong>" + escapeHtml(score) + "</strong><span>Score racine · grade " + escapeHtml(grade) + "</span></div><div class=\"security-summary-copy\"><strong>" + findings.filter((item) => ["high", "medium"].includes(item.severity)).length + " observation(s) prioritaire(s)</strong><span>Les contrôles sont publics, bornés et ne valident pas l'exploitabilité.</span></div>" : "<div class=\"security-score\"><strong>—</strong><span>Score racine</span></div><div class=\"security-summary-copy\"><strong>En attente d’une URL</strong><span>La posture sera calculée après la cartographie.</span></div>";
+  $("#security-checks").innerHTML = checks.length ? checks.map((item) => "<div class=\"security-check\"><span class=\"check-status " + escapeHtml(item.status || "unknown") + "\"></span><div><strong>" + escapeHtml(item.label || item.id || "Contrôle") + "</strong><small>" + escapeHtml(item.observed || item.status || "") + "</small></div></div>").join("") : "<div class=\"table-empty\">Les contrôles apparaîtront ici.</div>";
+  $("#security-findings").innerHTML = findings.length ? findings.slice(0, 30).map((item) => "<div class=\"security-finding " + escapeHtml(item.level || "info") + "\"><div class=\"security-finding-top\"><strong>" + escapeHtml(item.title || "Observation") + "</strong><span class=\"confidence-tag " + escapeHtml(item.severity || "info") + "\">" + escapeHtml(item.severity || "info") + "</span></div><p>" + escapeHtml(item.detail || "") + "</p><small>Action : " + escapeHtml(item.recommendation || "Vérifier dans le périmètre autorisé.") + "</small></div>").join("") : "<div class=\"table-empty\">Aucune observation de posture.</div>";
+  const endpoints = posture.endpoints || [];
+  $("#security-endpoints").innerHTML = endpoints.length ? endpoints.map((item) => "<span class=\"source-badge\" title=\"" + escapeHtml(item.url || "") + "\">" + escapeHtml(item.label || item.path || "Fichier") + " · HTTP " + escapeHtml(item.status || "—") + "</span>").join("") : "<span class=\"source-badge\">Aucun fichier observé</span>";
 }
 
 function currentEvidence() { return viewReport()?.evidence || []; }
@@ -85,7 +100,7 @@ function renderEvidence() {
 
 function renderReport(report) {
   state.report = report; const maps = targetMaps(report); if (!maps.some((item) => item.target_url === state.selectedTarget)) state.selectedTarget = maps[0]?.target_url || null;
-  renderStatus(report); renderMetrics(report); renderSurface(report); const view = viewReport(report); renderFindings(view?.findings || report.findings || []); renderDistribution(report); renderTechMap(report); renderEvidence();
+  renderStatus(report); renderMetrics(report); renderSurface(report); renderSecurity(report); const view = viewReport(report); renderFindings([...(view?.findings || report.findings || []), ...(view?.security?.findings || [])]); renderDistribution(report); renderTechMap(report); renderEvidence();
   ["json", "csv", "html"].forEach((suffix) => { const button = $("#export-" + suffix); button.disabled = !report.job_id || report.status !== "complete"; button.onclick = () => { if (!button.disabled) window.location.href = "/api/technology/jobs/" + report.job_id + "/export." + suffix; }; });
   const running = ["queued", "running", "cancelling"].includes(report.status); $("#launch-button").disabled = running;
 }

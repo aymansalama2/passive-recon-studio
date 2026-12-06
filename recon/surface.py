@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -11,7 +12,8 @@ from urllib.request import Request, urlopen
 MAX_RESPONSE_BYTES = 4_000_000
 MAX_RELATED_DOMAINS = 500
 USER_AGENT = "VigilisTechnologyMap/2.1 (authorized-passive-surface)"
-DNS_TYPES = ("A", "AAAA", "CNAME", "MX", "NS", "TXT")
+DNS_TYPES = ("A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA")
+INFRASTRUCTURE_CORRELATION_LIMIT = 50
 
 
 @dataclass(slots=True)
@@ -97,12 +99,11 @@ def discover_certificate_subdomains(root_host: str) -> tuple[list[str], str | No
     return sorted(names, key=lambda value: (value.count("."), value)), warning
 
 
-def query_public_dns(root_host: str) -> tuple[list[dict[str, str]], list[str]]:
-    """Query public DNS-over-HTTPS for records of the root domain only."""
+def _query_dns_types(host: str, record_types: tuple[str, ...]) -> tuple[list[dict[str, str]], list[str]]:
     records: list[dict[str, str]] = []
     warnings: list[str] = []
-    for record_type in DNS_TYPES:
-        query = "https://dns.google/resolve?name=" + quote(root_host, safe="") + "&type=" + record_type
+    for record_type in record_types:
+        query = "https://dns.google/resolve?name=" + quote(host, safe="") + "&type=" + record_type
         try:
             payload = _get_json(query)
         except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
@@ -118,7 +119,7 @@ def query_public_dns(root_host: str) -> tuple[list[dict[str, str]], list[str]]:
                 continue
             records.append(
                 {
-                    "host": root_host,
+                    "host": host,
                     "type": record_type,
                     "value": str(answer["data"]),
                     "source": "Google Public DNS",
@@ -126,6 +127,13 @@ def query_public_dns(root_host: str) -> tuple[list[dict[str, str]], list[str]]:
                 }
             )
     return records, warnings
+
+
+def query_public_dns(root_host: str) -> tuple[list[dict[str, str]], list[str]]:
+    """Query public DNS-over-HTTPS for root, mail-policy and issuance records."""
+    records, warnings = _query_dns_types(root_host, DNS_TYPES)
+    dmarc_records, dmarc_warnings = _query_dns_types(f"_dmarc.{root_host}", ("TXT",))
+    return records + dmarc_records, warnings + dmarc_warnings
 
 
 def query_reverse_dns(records: list[dict[str, str]]) -> tuple[list[dict[str, str]], list[str]]:
@@ -180,6 +188,66 @@ def _related_entry(host: str, relation: str, source: str, source_url: str, detai
     }
 
 
+def correlate_public_infrastructure(
+    root_host: str,
+    root_records: list[dict[str, str]],
+    candidate_hosts: list[str],
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[str]]:
+    """Compare public A/AAAA/CNAME answers for in-scope CT names.
+
+    This is deliberately bounded and uses only public DNS-over-HTTPS. It does
+    not probe the returned IPs, enumerate ports, or claim that a shared CDN/IP
+    proves ownership or an exclusive server relationship.
+    """
+    root_ips = {
+        record.get("value", "").strip()
+        for record in root_records
+        if record.get("type") in {"A", "AAAA"} and record.get("value")
+    }
+    hosts = [host for host in candidate_hosts if host != root_host][:INFRASTRUCTURE_CORRELATION_LIMIT]
+    if not hosts:
+        return [], [], []
+    related: list[dict[str, str]] = []
+    records: list[dict[str, str]] = []
+    warnings: list[str] = []
+
+    def query(host: str) -> tuple[str, list[dict[str, str]], list[str]]:
+        dns_records, dns_warnings = _query_dns_types(host, ("A", "AAAA", "CNAME"))
+        return host, dns_records, dns_warnings
+
+    # Four bounded public-source requests at a time keeps the local scan
+    # responsive without creating a burst against the DNS provider.
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="dns-correlation") as pool:
+        for host, host_records, host_warnings in pool.map(query, hosts):
+            records.extend(host_records)
+            for warning in host_warnings:
+                if len(warnings) < 3:
+                    warnings.append(f"Corrélation DNS de {host} indisponible: {warning}")
+            matched_ips = sorted({record.get("value", "") for record in host_records if record.get("type") in {"A", "AAAA"} and record.get("value", "") in root_ips})
+            if matched_ips:
+                related.append(
+                    _related_entry(
+                        host,
+                        "shared-public-ip",
+                        "Google Public DNS",
+                        next((record.get("source_url", "") for record in host_records if record.get("source_url")), ""),
+                        "Même réponse A/AAAA publique que la cible racine (" + ", ".join(matched_ips) + "); cela ne prouve ni une propriété commune ni un serveur exclusif.",
+                    )
+                )
+            for record in host_records:
+                if record.get("type") == "CNAME" and record.get("value"):
+                    related.append(
+                        _related_entry(
+                            host,
+                            "subdomain-cname",
+                            "Google Public DNS",
+                            record.get("source_url", ""),
+                            "CNAME public du nom découvert vers " + record.get("value", "") + "; la cible peut appartenir à un fournisseur.",
+                        )
+                    )
+    return records, related, warnings
+
+
 def discover_surface(root_host: str, *, limit: int = 12, include_dns: bool = True) -> PassiveSurface:
     limit = max(1, min(int(limit), 50))
     names, certificate_source, certificate_warning = _certificate_names(root_host)
@@ -220,6 +288,12 @@ def discover_surface(root_host: str, *, limit: int = 12, include_dns: bool = Tru
         surface.dns_records = records + reverse_records
         surface.warnings.extend(warnings)
         surface.warnings.extend(reverse_warnings)
+        correlated_records, correlated_related, correlation_warnings = correlate_public_infrastructure(root_host, records, ordered_names)
+        surface.dns_records.extend(correlated_records)
+        surface.related_domains.extend(correlated_related)
+        surface.warnings.extend(correlation_warnings)
+        if len(ordered_names) > INFRASTRUCTURE_CORRELATION_LIMIT:
+            surface.warnings.append(f"La corrélation A/AAAA/CNAME est limitée aux {INFRASTRUCTURE_CORRELATION_LIMIT} premiers noms CT pour préserver la charge des sources publiques.")
         for record in records:
             record_type = record.get("type", "")
             if record_type == "CNAME":
@@ -251,7 +325,15 @@ def discover_surface(root_host: str, *, limit: int = 12, include_dns: bool = Tru
                 "id": "dns-google",
                 "name": "DNS public",
                 "method": "DNS-over-HTTPS",
-                "description": "Enregistrements publics A, AAAA, CNAME, MX, NS, TXT et PTR des IP observées.",
+                "description": "Enregistrements publics A, AAAA, CNAME, MX, NS, TXT, CAA, SOA, DMARC et PTR des IP observées.",
+            }
+        )
+        surface.sources.append(
+            {
+                "id": "dns-correlation",
+                "name": "Corrélation d'infrastructure",
+                "method": "A/AAAA/CNAME publics",
+                "description": f"Compare jusqu'à {INFRASTRUCTURE_CORRELATION_LIMIT} noms CT aux réponses publiques de la cible racine; aucune connexion aux IP n'est effectuée.",
             }
         )
     deduped: dict[tuple[str, str], dict[str, str]] = {}
