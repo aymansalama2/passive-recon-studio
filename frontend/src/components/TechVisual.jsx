@@ -73,7 +73,7 @@ export default function TechVisual({ nodes, host }) {
     const root = new THREE.Mesh(
       new THREE.SphereGeometry(0.56, 28, 28),
       new THREE.MeshBasicMaterial({
-        color: 0xd9793b,
+        color: 0x25b9d1,
         transparent: true,
         opacity: 0.18,
       }),
@@ -81,7 +81,7 @@ export default function TechVisual({ nodes, host }) {
     const wire = new THREE.Mesh(
       new THREE.SphereGeometry(0.72, 20, 20),
       new THREE.MeshBasicMaterial({
-        color: 0xb65b3b,
+        color: 0x2f8fc2,
         wireframe: true,
         transparent: true,
         opacity: 0.18,
@@ -90,7 +90,7 @@ export default function TechVisual({ nodes, host }) {
     const halo = new THREE.Mesh(
       new THREE.TorusGeometry(0.96, 0.012, 8, 80),
       new THREE.MeshBasicMaterial({
-        color: 0x84384a,
+        color: 0x6d91d9,
         transparent: true,
         opacity: 0.55,
       }),
@@ -98,10 +98,10 @@ export default function TechVisual({ nodes, host }) {
     halo.rotation.x = Math.PI / 2.4;
     group.add(root, wire, halo);
     const colors = {
-      teal: 0xd9793b,
-      violet: 0x84384a,
-      amber: 0xd3a438,
-      coral: 0xb65b3b,
+      teal: 0x25b9d1,
+      violet: 0x6d91d9,
+      amber: 0xf3c95b,
+      coral: 0xf07878,
     };
     nodes.slice(0, 24).forEach((node, index) => {
       const angle = (index / Math.max(nodes.length, 1)) * Math.PI * 2;
