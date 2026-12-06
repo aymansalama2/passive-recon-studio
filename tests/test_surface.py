@@ -25,6 +25,23 @@ class SurfaceTests(unittest.TestCase):
         self.assertEqual(surface.root_host, "example.com")
         self.assertEqual(get_json.call_count, 7)
 
+    @patch("recon.surface._get_json")
+    def test_missing_reverse_dns_answer_does_not_abort_surface(self, get_json):
+        def fake_json(url):
+            if "crt.sh" in url:
+                return []
+            if "type=PTR" in url:
+                return {"Status": 3}
+            record_type = url.rsplit("type=", 1)[-1]
+            return {"Answer": [{"data": "8.8.8.8" if record_type == "A" else "mail.example.com."}]}
+
+        get_json.side_effect = fake_json
+        surface = discover_surface("example.com", limit=5, include_dns=True)
+
+        self.assertEqual(surface.subdomains, [])
+        self.assertTrue(surface.dns_records)
+        self.assertFalse(any(record["type"] == "PTR" for record in surface.dns_records))
+
 
 if __name__ == "__main__":
     unittest.main()

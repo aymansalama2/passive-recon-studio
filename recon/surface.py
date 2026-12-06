@@ -150,9 +150,12 @@ def query_reverse_dns(records: list[dict[str, str]]) -> tuple[list[dict[str, str
         except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
             warnings.append("Reverse DNS " + value + " indisponible: " + type(exc).__name__ + ".")
             continue
-        if not isinstance(payload, dict) or not isinstance(payload.get("Answer", []), list):
+        if not isinstance(payload, dict):
             continue
-        for answer in payload["Answer"]:
+        answers = payload.get("Answer", [])
+        if not isinstance(answers, list):
+            continue
+        for answer in answers:
             if not isinstance(answer, dict) or not answer.get("data"):
                 continue
             reverse_records.append(

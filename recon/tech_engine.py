@@ -345,10 +345,15 @@ class TechnologyJobManager:
                     sensor.status = "error"
                     sensor.error = str(exc)
                     sensor.finished_at = utc_now()
-        except Exception:  # pragma: no cover - filet de sécurité réseau
+        except Exception as exc:  # pragma: no cover - filet de sécurité réseau
             report.status = "error"
             report.completed_at = utc_now()
-            report.warnings.append("Erreur inattendue pendant la cartographie technologique.")
+            report.warnings.append("La cartographie s'est arrêtée sur une erreur de collecte; la carte racine reste disponible.")
+            for sensor in report.sensors:
+                if sensor.status in {"pending", "running"}:
+                    sensor.status = "error"
+                    sensor.error = type(exc).__name__
+                    sensor.finished_at = utc_now()
         if cancel_event.is_set() and report.status not in {"complete", "error"}:
             report.status = "cancelled"
             report.completed_at = utc_now()
