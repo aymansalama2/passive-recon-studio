@@ -63,6 +63,33 @@ class TechnologyTests(unittest.TestCase):
         self.assertTrue(any(node.name == "Lodash" and node.kind == "library" for node in nodes))
         self.assertTrue(any(item.kind == "template" for item in evidence))
 
+    def test_recovers_masked_stack_from_public_source_map_metadata(self):
+        page = FetchedPage(
+            url="https://example.com/",
+            status=200,
+            content_type="text/html",
+            headers={},
+            body='<script src="/assets/app.js"></script>',
+            resource_urls=["/assets/app.js"],
+            meta=[],
+        )
+        source_map = FetchedPage(
+            url="https://example.com/assets/app.js.map",
+            status=200,
+            content_type="application/json",
+            headers={},
+            body='{"version":3,"sources":["webpack://app/node_modules/react@18.3.1/index.js"]}',
+            resource_urls=[],
+            meta=[],
+            artifact_type="source-map",
+        )
+        nodes, evidence, findings = detect_technologies(page, public_artifacts=[source_map])
+        react = next(node for node in nodes if node.name == "React")
+        self.assertEqual(react.version, "18.3.1")
+        self.assertEqual(react.version_status, "exact")
+        self.assertTrue(any(item.source == "source-map" for item in evidence))
+        self.assertTrue(any("masquée" in item["title"] for item in findings))
+
     def test_demo_has_a_complete_map(self):
         manager = TechnologyJobManager()
         try:

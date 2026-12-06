@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 import socket
 from dataclasses import asdict, dataclass, field
@@ -101,6 +102,7 @@ class TechnologyTargetMap:
     findings: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     security: dict[str, Any] = field(default_factory=dict)
+    recovery: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -113,6 +115,7 @@ class TechnologyTargetMap:
             "findings": self.findings,
             "warnings": self.warnings,
             "security": self.security,
+            "recovery": self.recovery,
         }
 
 
@@ -205,6 +208,7 @@ class FetchedPage:
     body: str
     resource_urls: list[str]
     meta: list[tuple[str, str]]
+    artifact_type: str = ""
 
 
 class _PageParser(HTMLParser):
@@ -292,7 +296,13 @@ class _SameHostRedirectHandler(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch_page(url: str, *, max_bytes: int = 4_000_000, timeout: float = 18.0) -> FetchedPage:
+def fetch_page(
+    url: str,
+    *,
+    max_bytes: int = 4_000_000,
+    timeout: float = 18.0,
+    artifact_type: str = "",
+) -> FetchedPage:
     normalized = normalize_public_url(url)
     host = (urlsplit(normalized).hostname or "").lower()
     _resolve_public_addresses(host)
@@ -343,6 +353,7 @@ def fetch_page(url: str, *, max_bytes: int = 4_000_000, timeout: float = 18.0) -
                 body=body,
                 resource_urls=parser.resource_urls,
                 meta=parser.meta,
+                artifact_type=artifact_type,
             )
     except TechnologyFetchError:
         raise
@@ -379,6 +390,153 @@ def fetch_same_origin_assets(page: FetchedPage, *, limit: int = 18) -> tuple[lis
         except TechnologyFetchError:
             failures += 1
     return assets, failures
+
+
+PUBLIC_STACK_ARTIFACTS: tuple[tuple[str, str], ...] = (
+    ("/manifest.json", "manifest"),
+    ("/site.webmanifest", "manifest"),
+    ("/asset-manifest.json", "asset-manifest"),
+    ("/build-manifest.json", "build-manifest"),
+    ("/service-worker.js", "service-worker"),
+    ("/sw.js", "service-worker"),
+)
+
+
+def _source_map_metadata(body: str) -> str:
+    """Keep only public source-map metadata; never retain sourcesContent."""
+    try:
+        start = body.find("{")
+        payload = json.loads(body[start:] if start >= 0 else body)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    metadata: dict[str, Any] = {}
+    for key in ("version", "file", "sourceRoot"):
+        value = payload.get(key)
+        if value is not None and value != "":
+            metadata[key] = str(value)[:240]
+    for key in ("sources", "names"):
+        values = payload.get(key)
+        if isinstance(values, list):
+            metadata[key] = [str(value)[:240] for value in values[:120]]
+    return json.dumps(metadata, ensure_ascii=False)
+
+
+def fetch_public_artifacts(
+    page: FetchedPage,
+    assets: Iterable[FetchedPage] = (),
+    *,
+    limit: int = 8,
+) -> tuple[list[FetchedPage], int]:
+    """Read a small allowlist of public build artifacts and source-map metadata.
+
+    This is a bounded GET-only fallback for sites that remove server banners.
+    It never brute-forces paths, follows redirects outside the target host, or
+    stores source-map ``sourcesContent``.
+    """
+    host = (urlsplit(page.url).hostname or "").lower()
+    candidates: list[tuple[str, str]] = []
+    seen: set[str] = {page.url}
+    for path, artifact_type in PUBLIC_STACK_ARTIFACTS:
+        candidate = _safe_reference(urljoin(page.url, path))
+        if candidate not in seen:
+            seen.add(candidate)
+            candidates.append((candidate, artifact_type))
+
+    map_candidates = 0
+    for asset in assets:
+        parsed = urlsplit(asset.url)
+        if (parsed.hostname or "").lower() != host or not parsed.path.lower().endswith(".js"):
+            continue
+        paths = (f"{parsed.path}.map", f"{parsed.path[:-3]}.map")
+        for path in paths:
+            candidate = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            candidates.append((candidate, "source-map"))
+            map_candidates += 1
+            if map_candidates >= 4:
+                break
+        if map_candidates >= 4:
+            break
+
+    bounded_limit = max(1, min(int(limit), 12))
+    artifacts: list[FetchedPage] = []
+    failures = 0
+    for candidate, artifact_type in candidates[:bounded_limit]:
+        try:
+            resource = fetch_page(
+                candidate,
+                max_bytes=650_000 if artifact_type != "source-map" else 350_000,
+                timeout=10.0,
+                artifact_type=artifact_type,
+            )
+        except (TechnologyFetchError, OSError, ValueError):
+            failures += 1
+            continue
+        if not 200 <= resource.status < 300 or not resource.body.strip():
+            continue
+        if artifact_type == "source-map":
+            metadata = _source_map_metadata(resource.body)
+            if not metadata:
+                continue
+            resource.body = metadata
+        artifacts.append(resource)
+    return artifacts, failures
+
+
+def summarize_stack_recovery(
+    page: FetchedPage,
+    artifacts: list[FetchedPage],
+    evidence: list[TechnologyEvidence],
+    *,
+    enabled: bool,
+) -> dict[str, Any]:
+    """Describe how much public evidence survived deliberate banner masking."""
+    artifact_evidence = [
+        item for item in evidence if item.source in {"public-artifact", "source-map"}
+    ]
+    direct_evidence = [
+        item for item in evidence if item.source in {"header", "meta", "cookie"}
+    ]
+    inventory = [
+        {
+            "type": artifact.artifact_type or "public-artifact",
+            "path": urlsplit(artifact.url).path or "/",
+            "url": artifact.url,
+            "status": artifact.status,
+            "content_type": artifact.content_type,
+            "bytes": len(artifact.body.encode("utf-8", errors="ignore")),
+        }
+        for artifact in artifacts
+    ]
+    stack_masked = not direct_evidence
+    if not enabled:
+        status = "disabled"
+        note = "La récupération d’artefacts publics a été désactivée pour cette carte."
+    elif artifact_evidence:
+        status = "recovered"
+        note = "Des indices publics ont été recoupés malgré l’absence de bannière serveur directe."
+    elif artifacts:
+        status = "limited"
+        note = "Des artefacts publics sont accessibles, mais aucun indice de stack suffisamment fiable n’a été reconnu."
+    else:
+        status = "unavailable"
+        note = "Aucun artefact de build public exploitable n’a été observé; la stack interne ne peut pas être déduite proprement."
+    return {
+        "status": status,
+        "stack_masked": stack_masked,
+        "artifacts_checked": len(inventory),
+        "artifacts": inventory,
+        "signals_recovered": len(artifact_evidence),
+        "source_maps": sum(1 for artifact in artifacts if artifact.artifact_type == "source-map"),
+        "confidence": "medium" if len(artifact_evidence) >= 2 else "low" if artifact_evidence else "—",
+        "target_url": page.url,
+        "method": "GET bornés sur manifestes, workers et métadonnées de source maps same-origin; aucune brute-force ni sourceContent conservé.",
+        "note": note,
+    }
 
 
 def _signature(
@@ -452,6 +610,16 @@ TECHNOLOGY_CATALOG: tuple[TechnologySignature, ...] = (
     _signature("fontawesome", "Font Awesome", "frontend", "Bibliothèque d'icônes détectée dans les assets publics.", 2012, "https://fontawesome.com/docs", [r"font-?awesome", r"all(?:\.min)?\.css"], [r"font-?awesome[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
     _signature("swiper", "Swiper", "frontend", "Bibliothèque de carrousels détectée dans les assets publics.", 2014, "https://swiperjs.com/", [r"swiper(?:-bundle)?(?:\.min)?\.js", r"swiper(?:-bundle)?(?:\.min)?\.css"], [r"swiper[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
     _signature("threejs", "Three.js", "frontend", "Bibliothèque 3D détectée dans les assets publics.", 2010, "https://threejs.org/docs/", [r"three(?:\.module)?(?:\.min)?\.js", r"threejs"], [r"three(?:\.js)?[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="library"),
+    _signature("astro", "Astro", "frontend", "Framework web détecté par ses islands et chemins de build publics.", 2021, "https://docs.astro.build/", [r"/_astro/", r"astro-island", r"<meta[^>]+generator[^>]+astro"], [r"astro[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="framework"),
+    _signature("remix", "Remix", "frontend", "Framework web détecté par son contexte public et son bundle de build.", 2021, "https://remix.run/docs", [r"__remixContext", r"@remix-run/", r"remix-run"], [r"remix(?:-run)?[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="framework"),
+    _signature("gatsby", "Gatsby", "frontend", "Framework React détecté par ses marqueurs de runtime publics.", 2015, "https://www.gatsbyjs.com/docs/", [r"___gatsby", r"gatsby-chunk", r"<meta[^>]+generator[^>]+gatsby"], [r"gatsby[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="framework"),
+    _signature("svelte", "Svelte", "frontend", "Framework ou runtime Svelte détecté par ses marqueurs compilés publics.", 2016, "https://svelte.dev/docs/svelte/overview", [r"svelte-[0-9a-z]{4,}", r"svelte(?:\.component)?(?:\.min)?\.js", r"<meta[^>]+generator[^>]+svelte"], [r"svelte(?:\.js)?[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="framework"),
+    _signature("hugo", "Hugo", "content", "Générateur de site statique déclaré dans les métadonnées publiques.", 2013, "https://gohugo.io/documentation/", [r"<meta[^>]+generator[^>]+hugo", r"powered by hugo"], [r"hugo[/ ]v?(\d+\.\d+(?:\.\d+)?)"], kind="cms"),
+    _signature("drupal", "Drupal", "content", "CMS détecté par ses chemins et marqueurs publics.", 2001, "https://www.drupal.org/docs", [r"drupalSettings", r"/sites/default/files/", r"x-generator\s*:\s*drupal"], [r"drupal[/ ]v?(\d+\.\d+(?:\.\d+)?)"], kind="cms"),
+    _signature("joomla", "Joomla", "content", "CMS détecté par ses assets et métadonnées publiques.", 2005, "https://docs.joomla.org/", [r"/media/system/js/", r"<meta[^>]+generator[^>]+joomla", r"joomla!"], [r"joomla[! /-]v?(\d+\.\d+(?:\.\d+)?)"], kind="cms"),
+    _signature("magento", "Magento", "content", "Plateforme e-commerce détectée par ses marqueurs frontend publics.", 2008, "https://developer.adobe.com/commerce/", [r"Magento_Ui", r"mage-init", r"magento"], [r"magento[/ _-]v?(\d+\.\d+(?:\.\d+)?)"], kind="platform"),
+    _signature("prestashop", "PrestaShop", "content", "Plateforme e-commerce détectée par ses chemins et variables publiques.", 2007, "https://devdocs.prestashop-project.org/", [r"prestashop", r"/modules/", r"presta-"], [r"prestashop[/ _-]v?(\d+\.\d+(?:\.\d+)?)"], kind="platform"),
+    _signature("strapi", "Strapi", "data", "CMS headless détecté par ses marqueurs publics ou ses assets d'administration.", 2019, "https://docs.strapi.io/", [r"strapi", r"/admin/src/", r"__strapi"], [r"strapi[@/_-]v?(\d+\.\d+(?:\.\d+)?)"], kind="platform"),
 )
 
 
@@ -467,12 +635,16 @@ TECHNOLOGY_KINDS: dict[str, str] = {
     "matomo": "analytics", "sentry": "library", "stripe": "service", "auth0": "service",
     "recaptcha": "security", "lodash": "library", "axios": "library", "alpinejs": "library",
     "htmx": "library", "moment": "library", "fontawesome": "library", "swiper": "library", "threejs": "library",
+    "astro": "framework", "remix": "framework", "gatsby": "framework", "svelte": "framework",
+    "hugo": "cms", "drupal": "cms", "joomla": "cms", "magento": "platform", "prestashop": "platform", "strapi": "platform",
 }
 
 
 def _confidence_for(kind: str) -> str:
     if kind in {"header", "meta"}:
         return "high"
+    if kind in {"public-artifact", "source-map"}:
+        return "medium"
     if kind in {"asset-url", "cookie"}:
         return "medium"
     return "low"
@@ -485,6 +657,18 @@ def _confidence_max(current: str, candidate: str) -> str:
 
 def _version_from_text(signature: TechnologySignature, text: str) -> str | None:
     for pattern in signature.version_patterns:
+        match = re.search(pattern, text, re.I)
+        if match and match.groups():
+            value = match.group(1).strip()
+            if re.fullmatch(r"\d+(?:\.\d+){1,3}", value):
+                return value
+    tokens = [signature.tech_id, signature.name]
+    token_pattern = "(?:" + "|".join(re.escape(token) for token in tokens if token) + ")"
+    generic_patterns = (
+        rf"{token_pattern}[^\r\n]{{0,90}}?(?:@|[/_ -]v?)((?:\d+\.){{1,3}}\d+)",
+        rf"{token_pattern}[^\r\n]{{0,40}}?(?:version|ver)\s*[:=]?\s*v?((?:\d+\.){{1,3}}\d+)",
+    )
+    for pattern in generic_patterns:
         match = re.search(pattern, text, re.I)
         if match and match.groups():
             value = match.group(1).strip()
@@ -602,8 +786,10 @@ def _template_detections(
 def detect_technologies(
     page: FetchedPage,
     assets: list[FetchedPage] | None = None,
+    public_artifacts: list[FetchedPage] | None = None,
 ) -> tuple[list[TechnologyNode], list[TechnologyEvidence], list[dict[str, Any]]]:
     assets = assets or []
+    public_artifacts = public_artifacts or []
     signals: list[tuple[str, str, str, str]] = []
     for key in ("server", "x-powered-by", "x-generator", "via", "x-vercel-id", "x-nf-request-id", "cf-ray", "x-amz-cf-id", "x-cache"):
         if page.headers.get(key):
@@ -619,6 +805,9 @@ def detect_technologies(
     for asset in assets:
         signals.append(("asset", asset.body[:900_000], asset.url, _confidence_for("asset")))
         signals.append(("asset-url", asset.url, asset.url, _confidence_for("asset-url")))
+    for artifact in public_artifacts:
+        signal_kind = "source-map" if artifact.artifact_type == "source-map" else "public-artifact"
+        signals.append((signal_kind, artifact.body[:500_000], artifact.url, _confidence_for(signal_kind)))
 
     nodes: list[TechnologyNode] = []
     evidence: list[TechnologyEvidence] = []
@@ -710,5 +899,21 @@ def detect_technologies(
         findings.append({"level": "note", "title": "Base de données non observable", "detail": "Le moteur ne devine pas PostgreSQL, MySQL ou MongoDB depuis le navigateur; il ne signale que les plateformes de données réellement exposées."})
     if not nodes:
         findings.append({"level": "warning", "title": "Aucun signal reconnu", "detail": "La page est accessible mais ne contient pas de marqueur correspondant au catalogue local."})
+    artifact_evidence = [item for item in evidence if item.source in {"public-artifact", "source-map"}]
+    direct_evidence = [item for item in evidence if item.source in {"header", "meta", "cookie"}]
+    if artifact_evidence and not direct_evidence:
+        findings.append({
+            "level": "info",
+            "title": "Stack masquée partiellement recoupée",
+            "detail": f"{len(artifact_evidence)} signal(s) proviennent de manifestes, workers ou métadonnées de source maps publics; aucune bannière serveur directe n'a été nécessaire.",
+            "method": "Récupération publique bornée et analyse multi-signaux",
+        })
+    elif not direct_evidence and public_artifacts:
+        findings.append({
+            "level": "note",
+            "title": "Stack volontairement peu exposée",
+            "detail": "Les headers et meta ne révèlent pas directement la plateforme; les artefacts publics ont été vérifiés sans contourner de contrôle.",
+            "method": "Récupération publique bornée",
+        })
     findings.append({"level": "note", "title": "Références vérifiables", "detail": "Chaque technologie est reliée à la documentation officielle et à l'URL publique qui a produit le signal."})
     return nodes, evidence, findings

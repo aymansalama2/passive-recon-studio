@@ -2534,3 +2534,121 @@ select {
     grid-template-columns: 1fr;
   }
 }
+
+/* Passive stack recovery: make the fallback visible without overstating it. */
+.option-note {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  padding: 12px 14px;
+  border: 1px dashed rgba(86, 226, 207, 0.28);
+  border-radius: 12px;
+  background: rgba(15, 39, 51, 0.48);
+}
+
+.option-note strong {
+  color: var(--color-text-primary);
+  font-size: 12px;
+}
+
+.option-note small {
+  color: var(--color-text-muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.stack-recovery {
+  margin: 16px 0 20px;
+  padding: 16px 18px;
+  border: 1px solid rgba(82, 220, 202, 0.18);
+  border-radius: 15px;
+  background: linear-gradient(120deg, rgba(27, 86, 91, 0.28), rgba(12, 31, 42, 0.62));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.stack-recovery-limited,
+.stack-recovery-unavailable {
+  border-color: rgba(246, 193, 85, 0.22);
+  background: linear-gradient(120deg, rgba(101, 75, 30, 0.22), rgba(12, 31, 42, 0.62));
+}
+
+.stack-recovery-disabled {
+  border-color: rgba(157, 179, 191, 0.18);
+  background: rgba(12, 31, 42, 0.45);
+}
+
+.stack-recovery-head,
+.stack-recovery-meta,
+.stack-recovery-artifacts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stack-recovery-head {
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.stack-recovery-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stack-recovery-head strong {
+  color: var(--color-text-primary);
+  font-size: 14px;
+}
+
+.stack-recovery-badge,
+.stack-recovery-meta span,
+.stack-recovery-artifacts span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 4px 9px;
+  border: 1px solid rgba(115, 235, 218, 0.18);
+  border-radius: 999px;
+  color: var(--color-text-secondary);
+  background: rgba(4, 22, 32, 0.46);
+  font-size: 10px;
+}
+
+.stack-recovery-badge {
+  color: var(--color-accent-primary);
+  border-color: rgba(115, 235, 218, 0.32);
+}
+
+.stack-recovery p {
+  max-width: 860px;
+  margin: 10px 0 12px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.stack-recovery-meta {
+  margin-bottom: 10px;
+}
+
+.stack-recovery-artifacts span {
+  color: var(--color-text-muted);
+  border-style: dashed;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+}
+
+@media (max-width: 780px) {
+  .recovery-options {
+    grid-template-columns: 1fr;
+  }
+
+  .stack-recovery-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

@@ -18,6 +18,7 @@ const INITIAL_FORM = {
   includeAssets: true,
   includeSubdomains: true,
   includeDns: true,
+  includePublicArtifacts: true,
   subdomainLimit: "50",
   authorized: false,
   submitting: false,
@@ -135,6 +136,7 @@ export default function App() {
           include_assets: form.includeAssets,
           include_subdomains: form.includeSubdomains,
           include_dns: form.includeDns,
+          include_public_artifacts: form.includePublicArtifacts,
           subdomain_limit: Number(form.subdomainLimit || 12),
         }),
       );

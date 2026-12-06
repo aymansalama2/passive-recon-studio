@@ -45,7 +45,7 @@ export default function Sidebar({ activeSection }) {
 
       <div className="sidebar-footer">
         <span className="status-dot" />
-        <span>Local · v2.2.0</span>
+        <span>Local · v2.3.0</span>
       </div>
     </aside>
   );

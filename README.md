@@ -8,7 +8,9 @@ L’application répond à la question : « Quelles technologies ce site expose-
 
 La surface passive peut aussi consulter Certificate Transparency via crt.sh avec un fallback Cert Spotter pour trouver des sous-domaines publics, puis DNS-over-HTTPS pour les enregistrements A, AAAA, CNAME, MX, NS, TXT, CAA, SOA, DMARC et PTR des IP observées. Les noms CT retenus peuvent être comparés, dans une limite de 50, avec leurs réponses A/AAAA/CNAME publiques afin de signaler une éventuelle infrastructure partagée; cette relation ne prouve ni une propriété commune ni un serveur exclusif. Les erreurs ou réponses vides des sources sont affichées comme avertissements dans l'interface. Aucun reverse-IP exhaustif de tiers, brute-force DNS, scan de ports, authentification ou test intrusif n’est effectué.
 
-La version 2.1 ajoute un capteur de posture défensive par URL. Il vérifie en lecture seule les en-têtes HSTS/CSP/X-Content-Type-Options/Referrer-Policy/Permissions-Policy, la protection contre l’encadrement, les attributs Secure/HttpOnly/SameSite des cookies sans collecter leurs valeurs, les bannières, CORS et références mixed-content, puis réalise un handshake TLS avec validation système. Sur la racine uniquement, il lit aussi les chemins publics standard `/.well-known/security.txt`, `/robots.txt` et `/sitemap.xml`. Les contrôles DNS signalent les lacunes SPF/DMARC/CAA lorsque les données publiques le permettent. Chaque observation contient une sévérité, une preuve, une méthode, une recommandation et un horodatage; il s’agit d’une revue de posture, pas d’un scan de vulnérabilités ni d’une validation d’exploit.
+La version 2.3 ajoute un capteur de récupération passive lorsque les bannières sont masquées. Il vérifie une allowlist bornée de manifestes, workers et fichiers de build publics same-origin, puis analyse au maximum quelques métadonnées de source maps liées aux scripts déjà observés. Le contenu `sourcesContent` n’est jamais conservé, aucun chemin n’est brute-forcé et aucune authentification, évasion de WAF ou exploitation n’est tentée. Les indices sont affichés comme recoupés, limités ou indisponibles afin de ne pas transformer une inférence en preuve.
+
+Le capteur de posture défensive par URL vérifie en lecture seule les en-têtes HSTS/CSP/X-Content-Type-Options/Referrer-Policy/Permissions-Policy, la protection contre l’encadrement, les attributs Secure/HttpOnly/SameSite des cookies sans collecter leurs valeurs, les bannières, CORS et références mixed-content, puis réalise un handshake TLS avec validation système. Sur la racine uniquement, il lit aussi les chemins publics standard `/.well-known/security.txt`, `/robots.txt` et `/sitemap.xml`. Les contrôles DNS signalent les lacunes SPF/DMARC/CAA lorsque les données publiques le permettent. Chaque observation contient une sévérité, une preuve, une méthode, une recommandation et un horodatage; il s’agit d’une revue de posture, pas d’un scan de vulnérabilités ni d’une validation d’exploit.
 
 Chaque détection contient :
 
@@ -30,13 +32,14 @@ L’année catalogue ne signifie pas que le site utilise cette technologie depui
 - vérification de la résolution publique pour réduire le risque de requête vers une adresse privée ;
 - analyse des headers HTTP et de la page publique ;
 - analyse optionnelle des ressources scripts/styles du même domaine, limitée et sans authentification ;
+- récupération passive optionnelle d’indices lorsque la stack est masquée : manifestes, workers et métadonnées de source maps publiques ;
 - découverte passive de sous-domaines par Certificate Transparency (crt.sh + Cert Spotter), avec limite configurable ;
 - affichage des domaines liés publiquement par certificats, CNAME et reverse DNS ;
 - corrélation bornée des A/AAAA/CNAME publics des noms CT avec la cible racine ;
 - consultation DNS publique du domaine racine, de DMARC, CAA, SOA et reverse DNS ;
 - posture défensive par carte URL: headers, cookies, CORS, mixed-content, TLS/certificat et fichiers well-known ;
 - carte identique sélectionnable pour chaque URL découverte ;
-- catalogue A→Z de signatures pour WordPress, React, Next.js, Vue, Angular, jQuery, Bootstrap, PHP, Node.js, Express, Django, Laravel, Nginx, Apache, Cloudflare, Vercel, Firebase, Supabase, GraphQL, Vite, Webpack, Analytics, Sentry, Stripe, Auth0 et d’autres couches ;
+- catalogue A→Z de signatures pour WordPress, React, Next.js, Vue, Angular, Astro, Remix, Gatsby, Svelte, Drupal, Joomla, Magento, PrestaShop, Strapi, jQuery, Bootstrap, PHP, Node.js, Express, Django, Laravel, Nginx, Apache, Cloudflare, Vercel, Firebase, Supabase, GraphQL, Vite, Webpack, Analytics, Sentry, Stripe, Auth0 et d’autres couches ;
 - carte visuelle par couches ;
 - preuves horodatées, déduplication, recherche et filtres ;
 - export JSON, CSV et rapport HTML autonome ;
@@ -89,7 +92,7 @@ Les clés ne sont jamais renvoyées à l’interface ni enregistrées dans le ra
 
 ```text
 POST /api/technology/jobs
-{"url":"https://example.com","authorized":true,"include_assets":true,"include_subdomains":true,"include_dns":true,"subdomain_limit":12}
+{"url":"https://example.com","authorized":true,"include_assets":true,"include_subdomains":true,"include_dns":true,"include_public_artifacts":true,"subdomain_limit":12}
 
 GET /api/technology/jobs/{job_id}
 GET /api/technology/jobs/{job_id}/export.json
@@ -112,7 +115,7 @@ recon/sources.py       collecteurs indépendants et garde-fous HTTPS
 recon/engine.py        jobs, parallélisme, déduplication et observations
 recon/models.py        modèle Evidence / SourceResult / ReconReport
 recon/report.py        exports JSON, CSV et HTML
-recon/technology.py    récupération contrôlée, signatures et métadonnées HTTP
+recon/technology.py    récupération contrôlée, artefacts publics, signatures et métadonnées HTTP
 recon/security.py      contrôles publics HTTP/TLS/DNS et recommandations défensives
 recon/tech_engine.py   jobs, progression et carte technologique
 recon/tech_report.py   exports de la carte technologique, toutes les cibles et leurs preuves

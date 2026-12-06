@@ -19,7 +19,9 @@ from .technology import (
     TECHNOLOGY_KINDS,
     detect_technologies,
     fetch_page,
+    fetch_public_artifacts,
     fetch_same_origin_assets,
+    summarize_stack_recovery,
 )
 
 
@@ -78,6 +80,12 @@ TECH_SENSOR_CATALOG = [
         "method": "Même moteur par cible",
         "description": "Construit une carte identique pour l'URL racine et chaque sous-domaine retenu.",
     },
+    {
+        "source_id": "public-artifacts",
+        "name": "Indices stack masquée",
+        "method": "Manifestes + source maps",
+        "description": "Recoupe des artefacts same-origin publics, workers et métadonnées de source maps, sans brute-force ni contenu source conservé.",
+    },
 ]
 
 
@@ -98,6 +106,7 @@ class TechnologyJobManager:
         include_assets: bool = True,
         include_subdomains: bool = True,
         include_dns: bool = True,
+        include_public_artifacts: bool = True,
         subdomain_limit: int = 12,
     ) -> TechnologyReport:
         require_authorization(authorized)
@@ -114,7 +123,7 @@ class TechnologyJobManager:
         with self._lock:
             self._jobs[job_id] = report
             self._cancel_events[job_id] = threading.Event()
-        self._runner.submit(self._run, report, include_assets, include_subdomains, include_dns, subdomain_limit, self._cancel_events[job_id])
+        self._runner.submit(self._run, report, include_assets, include_subdomains, include_dns, include_public_artifacts, subdomain_limit, self._cancel_events[job_id])
         return report
 
     def get(self, job_id: str) -> TechnologyReport | None:
@@ -153,6 +162,7 @@ class TechnologyJobManager:
                     (TECH_SENSOR_CATALOG[6], 6, "A, AAAA, MX, NS et TXT observés."),
                     (TECH_SENSOR_CATALOG[7], 6, "Headers, cookies, TLS et DNS vérifiés en lecture seule."),
                     (TECH_SENSOR_CATALOG[8], 3, "3 cartes identiques illustrées pour la racine et deux sous-domaines."),
+                    (TECH_SENSOR_CATALOG[9], 5, "Manifestes et métadonnées de source maps publiques recoupés."),
                 ]
             ],
         )
@@ -213,7 +223,30 @@ class TechnologyJobManager:
         def demo_map(target_url: str, nodes: list[TechnologyNode], evidence: list[TechnologyEvidence], findings: list[dict[str, str]]) -> TechnologyTargetMap:
             cloned_nodes = [TechnologyNode(**{**node.as_dict(), "target_url": target_url}) for node in nodes]
             cloned_evidence = [TechnologyEvidence(**{**item.as_dict(), "target_url": target_url, "source_url": target_url}) for item in evidence]
-            return TechnologyTargetMap(target_url=target_url, target_host=urlsplit(target_url).hostname or "", status="complete", http_status=200, technologies=cloned_nodes, evidence=cloned_evidence, findings=findings, security=demo_security_profile(target_url))
+            return TechnologyTargetMap(
+                target_url=target_url,
+                target_host=urlsplit(target_url).hostname or "",
+                status="complete",
+                http_status=200,
+                technologies=cloned_nodes,
+                evidence=cloned_evidence,
+                findings=findings,
+                security=demo_security_profile(target_url),
+                recovery={
+                    "status": "recovered",
+                    "stack_masked": True,
+                    "artifacts_checked": 5,
+                    "signals_recovered": 5,
+                    "source_maps": 2,
+                    "confidence": "medium",
+                    "method": "Démo locale de récupération publique bornée.",
+                    "note": "Des indices publics recoupés illustrent le cas d'une stack dont les headers sont masqués.",
+                    "artifacts": [
+                        {"type": "manifest", "path": "/manifest.json", "status": 200},
+                        {"type": "source-map", "path": "/_next/static/app.js.map", "status": 200},
+                    ],
+                },
+            )
 
         report.targets = [
             demo_map(report.target_url, report.technologies, report.evidence, list(report.findings)),
@@ -241,7 +274,14 @@ class TechnologyJobManager:
             self._jobs[report.job_id] = report
         return report
 
-    def _scan_target(self, target_url: str, include_assets: bool, *, inspect_public_files: bool = False) -> TechnologyTargetMap:
+    def _scan_target(
+        self,
+        target_url: str,
+        include_assets: bool,
+        *,
+        inspect_public_files: bool = False,
+        include_public_artifacts: bool = False,
+    ) -> TechnologyTargetMap:
         target_host = (urlsplit(target_url).hostname or "").lower()
         try:
             page = fetch_page(target_url)
@@ -249,8 +289,15 @@ class TechnologyJobManager:
             failures = 0
             if include_assets:
                 assets, failures = fetch_same_origin_assets(page)
-            nodes, evidence, findings = detect_technologies(page, assets)
+            public_artifacts = []
+            artifact_failures = 0
+            if include_public_artifacts:
+                public_artifacts, artifact_failures = fetch_public_artifacts(page, assets)
+            nodes, evidence, findings = detect_technologies(page, assets, public_artifacts)
             warnings = [f"{failures} ressource(s) same-origin ignorée(s)."] if failures else []
+            if artifact_failures:
+                warnings.append(f"{artifact_failures} artefact(s) public(s) non lisible(s).")
+            recovery = summarize_stack_recovery(page, public_artifacts, evidence, enabled=include_public_artifacts)
             try:
                 security = assess_public_posture(page, inspect_public_files=inspect_public_files, include_tls=True)
             except Exception as exc:  # pragma: no cover - filet de sécurité pour une pile TLS locale
@@ -274,6 +321,7 @@ class TechnologyJobManager:
                 findings=findings,
                 warnings=warnings,
                 security=security,
+                recovery=recovery,
             )
         except (TechnologyFetchError, TargetError) as exc:
             return TechnologyTargetMap(target_url=target_url, target_host=target_host, status="error", warnings=[str(exc)])
@@ -286,12 +334,22 @@ class TechnologyJobManager:
         include_assets: bool,
         include_subdomains: bool,
         include_dns: bool,
+        include_public_artifacts: bool,
         subdomain_limit: int,
         cancel_event: threading.Event,
     ) -> None:
         try:
             self._set_sensor(report, "page", status="running", started_at=utc_now())
-            root_map = self._scan_target(report.target_url, include_assets, inspect_public_files=True)
+            if include_public_artifacts:
+                self._set_sensor(report, "public-artifacts", status="running", started_at=utc_now())
+            else:
+                self._set_sensor(report, "public-artifacts", status="skipped", note="Option désactivée par l'utilisateur.", started_at=utc_now(), finished_at=utc_now())
+            root_map = self._scan_target(
+                report.target_url,
+                include_assets,
+                inspect_public_files=True,
+                include_public_artifacts=include_public_artifacts,
+            )
             if root_map.status != "complete":
                 raise TechnologyFetchError(root_map.warnings[0] if root_map.warnings else "La cible racine n'a pas pu être lue.")
             report.technologies = root_map.technologies
@@ -307,6 +365,16 @@ class TechnologyJobManager:
                 self._set_sensor(report, "assets", status="complete", count=assets_count, note=f"{assets_count} signal(s) issu(s) des ressources same-origin.", started_at=utc_now(), finished_at=utc_now())
             else:
                 self._set_sensor(report, "assets", status="skipped", note="Option désactivée par l'utilisateur.", started_at=utc_now(), finished_at=utc_now())
+            recovered_count = sum(1 for item in root_map.evidence if item.source in {"public-artifact", "source-map"})
+            if include_public_artifacts:
+                self._set_sensor(
+                    report,
+                    "public-artifacts",
+                    status="complete",
+                    count=root_map.recovery.get("artifacts_checked", 0),
+                    note=f"{recovered_count} signal(s) recoupé(s) malgré le masquage éventuel des bannières.",
+                    finished_at=utc_now(),
+                )
             self._set_sensor(report, "signatures", status="complete", count=len(root_map.technologies), note=f"{len(root_map.technologies)} technologies, bibliothèques ou templates sur la racine.", started_at=utc_now(), finished_at=utc_now())
             report.progress = 45
             self._set_sensor(report, "security", status="complete", count=len(root_map.security.get("checks", [])), note=f"Posture {root_map.security.get('grade', '—')} · {len(root_map.security.get('findings', []))} observation(s) à examiner.", started_at=utc_now(), finished_at=utc_now())
@@ -334,7 +402,7 @@ class TechnologyJobManager:
                 subdomain_maps: list[TechnologyTargetMap] = []
                 if target_urls and not cancel_event.is_set():
                     with ThreadPoolExecutor(max_workers=3, thread_name_prefix="subdomain-map") as pool:
-                        futures = [pool.submit(self._scan_target, target_url, include_assets, inspect_public_files=False) for target_url in target_urls]
+                        futures = [pool.submit(self._scan_target, target_url, include_assets, inspect_public_files=False, include_public_artifacts=False) for target_url in target_urls]
                         total = len(futures)
                         for index, future in enumerate(futures, start=1):
                             if cancel_event.is_set():

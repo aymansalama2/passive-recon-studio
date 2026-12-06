@@ -22,7 +22,8 @@ export default function ScanPanel({
       <p className="panel-intro">
         Entrez une URL publique autorisée. Le moteur lit la page, ses headers et
         ses ressources du même domaine, puis peut cartographier les
-        sous-domaines trouvés passivement.
+        sous-domaines trouvés passivement. Si les bannières sont masquées, il
+        recoupe aussi les artefacts publics de build activés ci-dessous.
       </p>
 
       <div
@@ -126,6 +127,22 @@ export default function ScanPanel({
             </select>
           </label>
         </div>
+        <div className="options-row recovery-options">
+          <ToggleCard
+            id="include-public-artifacts"
+            label="Indices stack masquée"
+            hint="Manifestes + workers + métadonnées de source maps"
+            checked={form.includePublicArtifacts}
+            onChange={(value) => setValue("includePublicArtifacts", value)}
+          />
+          <div className="option-note">
+            <strong>Récupération passive</strong>
+            <small>
+              Lecture bornée de fichiers publics same-origin; aucune brute-force,
+              aucun contournement d’accès et aucun contenu source conservé.
+            </small>
+          </div>
+        </div>
         <div className="scope-pill">
           <span className="scope-icon">✓</span>
           <span>
@@ -144,7 +161,8 @@ export default function ScanPanel({
           <span className="check-ui" />
           <span>
             Je confirme être autorisé à analyser cette URL publique, ses
-            ressources same-origin et les sous-domaines publics découverts.
+            ressources same-origin, ses artefacts publics et les sous-domaines
+            publics découverts.
           </span>
         </label>
         <div className="form-actions">

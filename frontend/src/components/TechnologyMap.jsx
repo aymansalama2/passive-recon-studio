@@ -42,6 +42,7 @@ export default function TechnologyMap({ report, selectedTarget }) {
         nodes={nodes}
         host={view?.target_host || report?.target_host || "URL sélectionnée"}
       />
+      <StackRecovery recovery={view?.recovery} />
       <div className="tech-map-grid">
         {nodes.length ? (
           Object.keys(groups)
@@ -89,5 +90,45 @@ export default function TechnologyMap({ report, selectedTarget }) {
         )}
       </div>
     </section>
+  );
+}
+
+function StackRecovery({ recovery }) {
+  if (!recovery?.status) return null;
+  const statusLabels = {
+    recovered: "Indices recoupés",
+    limited: "Indices limités",
+    unavailable: "Aucun artefact exploitable",
+    disabled: "Option désactivée",
+  };
+  const status = recovery.status;
+  const artifacts = recovery.artifacts || [];
+  return (
+    <div className={`stack-recovery stack-recovery-${status}`}>
+      <div className="stack-recovery-head">
+        <div>
+          <span className="section-kicker">RÉCUPÉRATION PASSIVE</span>
+          <strong>{statusLabels[status] || "État inconnu"}</strong>
+        </div>
+        <span className="stack-recovery-badge">
+          {recovery.signals_recovered || 0} signal(s)
+        </span>
+      </div>
+      <p>{recovery.note}</p>
+      <div className="stack-recovery-meta">
+        <span>{recovery.artifacts_checked || 0} artefact(s) vérifié(s)</span>
+        <span>{recovery.source_maps || 0} source map(s) · confiance {recovery.confidence || "—"}</span>
+        {recovery.stack_masked && <span>Bannières directes masquées</span>}
+      </div>
+      {artifacts.length > 0 && (
+        <div className="stack-recovery-artifacts" aria-label="Artefacts publics vérifiés">
+          {artifacts.slice(0, 8).map((artifact) => (
+            <span key={`${artifact.type}-${artifact.path}`}>
+              {artifact.path || artifact.type}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
