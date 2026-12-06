@@ -1,10 +1,26 @@
 import unittest
 from unittest.mock import patch
 
-from recon.surface import discover_surface
+from recon.surface import _certificate_names, discover_surface
 
 
 class SurfaceTests(unittest.TestCase):
+    @patch("recon.surface._get_json")
+    def test_certspotter_fallback_recovers_ct_names(self, get_json):
+        def fake_json(url):
+            if "crt.sh" in url:
+                return []
+            if "certspotter.com" in url:
+                return [{"dns_names": ["api.example.com", "*.www.example.com"]}]
+            return []
+
+        get_json.side_effect = fake_json
+        names, source, warning = _certificate_names("example.com")
+
+        self.assertEqual(names, {"api.example.com", "www.example.com"})
+        self.assertIn("certspotter.com", source)
+        self.assertIsNone(warning)
+
     @patch("recon.surface._get_json")
     def test_collects_certificate_subdomains_and_dns_records(self, get_json):
         def fake_json(url):

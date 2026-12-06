@@ -64,6 +64,10 @@ def _certificate_queries(root_host: str) -> list[str]:
     ]
 
 
+def _certificate_spotter_query(root_host: str) -> str:
+    return "https://api.certspotter.com/v1/issuances?domain=" + quote(root_host, safe="") + "&include_subdomains=true&expand=dns_names"
+
+
 def _certificate_names(root_host: str) -> tuple[set[str], str, str | None]:
     errors: list[str] = []
     for query in _certificate_queries(root_host):
@@ -85,6 +89,31 @@ def _certificate_names(root_host: str) -> tuple[set[str], str, str | None]:
                     names.add(host)
         if names:
             return names, query, None
+    # Cert Spotter is a second public CT index. It is used only when crt.sh
+    # is empty/unavailable, preventing a transient provider response from
+    # being displayed as an empty attack surface.
+    fallback_query = _certificate_spotter_query(root_host)
+    try:
+        payload = _get_json(fallback_query)
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        errors.append(type(exc).__name__)
+    else:
+        if isinstance(payload, list):
+            names: set[str] = set()
+            for item in payload:
+                if not isinstance(item, dict):
+                    continue
+                raw_names = item.get("dns_names", [])
+                if not isinstance(raw_names, list):
+                    continue
+                for raw_name in raw_names:
+                    host = _normalise_hostname(str(raw_name))
+                    if host and _is_subdomain(host, root_host):
+                        names.add(host)
+            if names:
+                return names, fallback_query, None
+        else:
+            errors.append("FormatInattendu")
     warning = "Certificate Transparency indisponible"
     if errors:
         warning += ": " + ", ".join(errors) + "."
@@ -268,10 +297,10 @@ def discover_surface(root_host: str, *, limit: int = 12, include_dns: bool = Tru
         related_domains=related_domains,
         sources=[
             {
-                "id": "crt-sh",
+                "id": "certificate-transparency",
                 "name": "Certificate Transparency",
-                "method": "crt.sh",
-                "description": "Noms SAN de certificats publics; aucun sondage du serveur cible.",
+                "method": "crt.sh + Cert Spotter",
+                "description": "Noms SAN de certificats publics avec fallback d'index; aucun sondage du serveur cible.",
             }
         ],
     )

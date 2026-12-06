@@ -6,7 +6,7 @@ Vigilis Technology Map Studio est une application locale d’intelligence techno
 
 L’application répond à la question : « Quelles technologies ce site expose-t-il publiquement ? » Elle observe la réponse HTTP, les en-têtes, les cookies sous forme de noms uniquement, les balises HTML, les générateurs, les chemins de scripts/styles et, sur option, jusqu’à 18 ressources du même domaine.
 
-La surface passive peut aussi consulter Certificate Transparency pour trouver des sous-domaines publics et DNS-over-HTTPS pour les enregistrements A, AAAA, CNAME, MX, NS, TXT, CAA, SOA, DMARC et PTR des IP observées. Les noms CT retenus peuvent être comparés, dans une limite de 50, avec leurs réponses A/AAAA/CNAME publiques afin de signaler une éventuelle infrastructure partagée; cette relation ne prouve ni une propriété commune ni un serveur exclusif. Aucun reverse-IP exhaustif de tiers, brute-force DNS, scan de ports, authentification ou test intrusif n’est effectué.
+La surface passive peut aussi consulter Certificate Transparency via crt.sh avec un fallback Cert Spotter pour trouver des sous-domaines publics, puis DNS-over-HTTPS pour les enregistrements A, AAAA, CNAME, MX, NS, TXT, CAA, SOA, DMARC et PTR des IP observées. Les noms CT retenus peuvent être comparés, dans une limite de 50, avec leurs réponses A/AAAA/CNAME publiques afin de signaler une éventuelle infrastructure partagée; cette relation ne prouve ni une propriété commune ni un serveur exclusif. Les erreurs ou réponses vides des sources sont affichées comme avertissements dans l'interface. Aucun reverse-IP exhaustif de tiers, brute-force DNS, scan de ports, authentification ou test intrusif n’est effectué.
 
 La version 2.1 ajoute un capteur de posture défensive par URL. Il vérifie en lecture seule les en-têtes HSTS/CSP/X-Content-Type-Options/Referrer-Policy/Permissions-Policy, la protection contre l’encadrement, les attributs Secure/HttpOnly/SameSite des cookies sans collecter leurs valeurs, les bannières, CORS et références mixed-content, puis réalise un handshake TLS avec validation système. Sur la racine uniquement, il lit aussi les chemins publics standard `/.well-known/security.txt`, `/robots.txt` et `/sitemap.xml`. Les contrôles DNS signalent les lacunes SPF/DMARC/CAA lorsque les données publiques le permettent. Chaque observation contient une sévérité, une preuve, une méthode, une recommandation et un horodatage; il s’agit d’une revue de posture, pas d’un scan de vulnérabilités ni d’une validation d’exploit.
 
@@ -30,7 +30,7 @@ L’année catalogue ne signifie pas que le site utilise cette technologie depui
 - vérification de la résolution publique pour réduire le risque de requête vers une adresse privée ;
 - analyse des headers HTTP et de la page publique ;
 - analyse optionnelle des ressources scripts/styles du même domaine, limitée et sans authentification ;
-- découverte passive de sous-domaines par Certificate Transparency, avec limite configurable ;
+- découverte passive de sous-domaines par Certificate Transparency (crt.sh + Cert Spotter), avec limite configurable ;
 - affichage des domaines liés publiquement par certificats, CNAME et reverse DNS ;
 - corrélation bornée des A/AAAA/CNAME publics des noms CT avec la cible racine ;
 - consultation DNS publique du domaine racine, de DMARC, CAA, SOA et reverse DNS ;

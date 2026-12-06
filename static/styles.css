@@ -84,6 +84,8 @@ button { cursor: pointer; }
 .related-table .value-cell { max-width: 190px; }
 .surface-sources { display: flex; flex-wrap: wrap; gap: 7px; }
 .source-badge { color: var(--teal); border: 1px solid rgba(91,228,210,.2); border-radius: 999px; background: rgba(91,228,210,.06); padding: 6px 8px; font-size: 9px; }
+.surface-warnings { display: grid; gap: 6px; margin-top: 10px; }
+.surface-warning { color: var(--amber); border-left: 2px solid var(--amber); background: rgba(247,199,107,.06); padding: 7px 9px; font-size: 9px; line-height: 1.4; }
 .map-kind { color: var(--violet); font-size: 8px; font-style: normal; letter-spacing: .04em; text-transform: uppercase; }
 .version-exact { color: var(--teal); }
 .version-hidden { color: var(--muted-2); }
