@@ -19,6 +19,7 @@ from recon.tech_report import json_bytes as tech_json_bytes
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
+FRONTEND_DIST = STATIC_DIR / "dist"
 MANAGER = JobManager()
 TECH_MANAGER = TechnologyJobManager()
 
@@ -67,7 +68,8 @@ class ReconHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         path = unquote(parsed.path)
         if path == "/":
-            return self._serve_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+            frontend_index = FRONTEND_DIST / "index.html"
+            return self._serve_file(frontend_index if frontend_index.is_file() else STATIC_DIR / "index.html", "text/html; charset=utf-8")
         if path == "/.well-known/appspecific/com.chrome.devtools.json":
             return self._json({})
         if path.startswith("/static/"):
@@ -81,11 +83,22 @@ class ReconHandler(BaseHTTPRequestHandler):
             if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
                 content_type += "; charset=utf-8"
             return self._serve_file(candidate, content_type)
+        if path.startswith("/assets/"):
+            relative = path.removeprefix("/assets/")
+            candidate = (FRONTEND_DIST / "assets" / relative).resolve()
+            if FRONTEND_DIST not in candidate.parents:
+                return self._error("Ressource refusée.", 403)
+            if not candidate.is_file():
+                return self._error("Ressource introuvable.", 404)
+            content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+            if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
+                content_type += "; charset=utf-8"
+            return self._serve_file(candidate, content_type)
         if path == "/api/config":
             return self._json(
                 {
                     "app": "Vigilis Technology Map",
-                    "version": "2.1.0",
+                    "version": "2.2.0",
                     "technology_sensors": TECH_SENSOR_CATALOG,
                     "sources": [
                         {

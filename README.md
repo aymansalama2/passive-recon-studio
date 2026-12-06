@@ -46,15 +46,30 @@ L’ancienne collecte OSINT passive par domaine reste disponible dans l’API hi
 
 ## Démarrage
 
-Prérequis : Python 3.11 ou plus récent. L’application utilise uniquement la bibliothèque standard Python.
+Prérequis : Python 3.11 ou plus récent et Node.js 20+ avec npm. Le backend reste basé sur la bibliothèque standard Python; l’interface est construite avec React, Vite, Tailwind CSS et Three.js.
 
 Depuis ce dossier :
 
 ```powershell
+Push-Location frontend
+npm ci
+npm run build
+Pop-Location
 python app.py
 ```
 
 Puis ouvrir [http://127.0.0.1:8765](http://127.0.0.1:8765).
+
+Pour travailler avec le rechargement Vite :
+
+```powershell
+python app.py
+Push-Location frontend
+npm run dev
+Pop-Location
+```
+
+Puis ouvrir [http://127.0.0.1:5173](http://127.0.0.1:5173). Le proxy Vite transmet `/api` au backend Python. Le serveur Python sert automatiquement le bundle généré dans `static/dist/`; l’ancienne interface `static/index.html` reste un fallback local.
 
 Le bouton « Voir la démo » permet de vérifier l’interface sans accès réseau. Pour une analyse réelle, entrer une URL autorisée, laisser l’analyse des ressources same-origin activée si nécessaire, cocher la confirmation d’autorisation puis construire la carte.
 
@@ -86,6 +101,12 @@ GET /api/technology/jobs/{job_id}/export.html
 
 ```text
 app.py                 serveur HTTP local et API JSON
+frontend/src/          interface React organisée par composants
+frontend/src/components carte, formulaire, surface, preuves et visualisation Three.js
+frontend/tailwind.config.cjs
+                       tokens de couleur sémantiques et utilitaires Tailwind
+frontend/vite.config.js build Vite et proxy local vers l’API Python
+static/dist/           bundle frontend généré, servi par le backend local
 recon/safety.py        validation du périmètre public
 recon/sources.py       collecteurs indépendants et garde-fous HTTPS
 recon/engine.py        jobs, parallélisme, déduplication et observations
@@ -95,7 +116,7 @@ recon/technology.py    récupération contrôlée, signatures et métadonnées H
 recon/security.py      contrôles publics HTTP/TLS/DNS et recommandations défensives
 recon/tech_engine.py   jobs, progression et carte technologique
 recon/tech_report.py   exports de la carte technologique, toutes les cibles et leurs preuves
-static/                interface web responsive
+static/                fallback web et ressources publiques
 tests/                 tests unitaires sans réseau
 ```
 

@@ -1,21 +1,122 @@
-.tech-map-panel { margin-bottom: 16px; padding: 22px 24px 24px; }
-.map-note { color: var(--muted-2); font-size: 10px; }
-.tech-map-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 19px; }
-.tech-layer { min-height: 150px; border: 1px solid rgba(143, 180, 185, .12); border-radius: 12px; padding: 12px; background: rgba(2, 16, 25, .2); }
-.tech-layer-head { display: flex; justify-content: space-between; align-items: center; gap: 7px; margin-bottom: 10px; }
-.tech-layer-head strong { color: #bdced0; font-size: 10px; }
-.tech-layer-head span { color: var(--teal); font-size: 9px; }
-.tech-node-list { display: grid; gap: 6px; }
-.tech-node { border-left: 2px solid var(--teal); padding: 7px 8px; border-radius: 0 7px 7px 0; background: rgba(91, 228, 210, .06); }
-.tech-node:nth-child(2n) { border-left-color: var(--violet); background: rgba(167, 155, 255, .06); }
-.tech-node:nth-child(3n) { border-left-color: var(--amber); background: rgba(247, 199, 107, .06); }
-.tech-node strong { display: block; color: #d0dedf; font-size: 10px; }
-.tech-node small { display: block; color: var(--muted-2); font-size: 8px; margin-top: 3px; }
-.tech-node em { color: var(--teal); font-size: 8px; font-style: normal; }
-.map-empty { grid-column: 1 / -1; min-height: 150px; display: grid; place-content: center; text-align: center; border: 1px dashed rgba(143,180,185,.16); border-radius: 12px; color: var(--muted); }
-.map-empty strong { color: #a9bec1; font-size: 11px; margin-top: 5px; }
-.map-empty p { color: var(--muted-2); font-size: 10px; margin: 6px 0 0; }
-.map-empty .empty-icon { font-size: 27px; }
-@media (max-width: 1100px) { .tech-map-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 780px) { .tech-map-panel { padding: 18px 19px 20px; }.tech-map-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.source-list { overflow-x: hidden; }.source-item, .source-info { min-width: 0; }.source-info span { white-space: normal; line-height: 1.35; } }
-@media (max-width: 420px) { .tech-map-grid { grid-template-columns: 1fr; } }
+.tech-map-panel {
+  margin-bottom: 16px;
+  padding: 22px 24px 24px;
+}
+.map-note {
+  color: var(--muted-2);
+  font-size: 10px;
+}
+.tech-map-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 19px;
+}
+.tech-layer {
+  min-height: 150px;
+  border: 1px solid rgba(143, 180, 185, 0.12);
+  border-radius: 12px;
+  padding: 12px;
+  background: rgba(2, 16, 25, 0.2);
+}
+.tech-layer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 10px;
+}
+.tech-layer-head strong {
+  color: #bdced0;
+  font-size: 10px;
+}
+.tech-layer-head span {
+  color: var(--teal);
+  font-size: 9px;
+}
+.tech-node-list {
+  display: grid;
+  gap: 6px;
+}
+.tech-node {
+  border-left: 2px solid var(--teal);
+  padding: 7px 8px;
+  border-radius: 0 7px 7px 0;
+  background: rgba(91, 228, 210, 0.06);
+}
+.tech-node:nth-child(2n) {
+  border-left-color: var(--violet);
+  background: rgba(167, 155, 255, 0.06);
+}
+.tech-node:nth-child(3n) {
+  border-left-color: var(--amber);
+  background: rgba(247, 199, 107, 0.06);
+}
+.tech-node strong {
+  display: block;
+  color: #d0dedf;
+  font-size: 10px;
+}
+.tech-node small {
+  display: block;
+  color: var(--muted-2);
+  font-size: 8px;
+  margin-top: 3px;
+}
+.tech-node em {
+  color: var(--teal);
+  font-size: 8px;
+  font-style: normal;
+}
+.map-empty {
+  grid-column: 1 / -1;
+  min-height: 150px;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  border: 1px dashed rgba(143, 180, 185, 0.16);
+  border-radius: 12px;
+  color: var(--muted);
+}
+.map-empty strong {
+  color: #a9bec1;
+  font-size: 11px;
+  margin-top: 5px;
+}
+.map-empty p {
+  color: var(--muted-2);
+  font-size: 10px;
+  margin: 6px 0 0;
+}
+.map-empty .empty-icon {
+  font-size: 27px;
+}
+@media (max-width: 1100px) {
+  .tech-map-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 780px) {
+  .tech-map-panel {
+    padding: 18px 19px 20px;
+  }
+  .tech-map-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .source-list {
+    overflow-x: hidden;
+  }
+  .source-item,
+  .source-info {
+    min-width: 0;
+  }
+  .source-info span {
+    white-space: normal;
+    line-height: 1.35;
+  }
+}
+@media (max-width: 420px) {
+  .tech-map-grid {
+    grid-template-columns: 1fr;
+  }
+}
