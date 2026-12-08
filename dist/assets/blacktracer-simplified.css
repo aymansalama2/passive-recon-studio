@@ -1,0 +1,36 @@
+/* BlackTracer simplified surface: keep the analysis readable and remove decorative friction. */
+.ambient{display:none!important}
+.hero{min-height:190px;padding:24px 0 18px}
+.hero-orbit{display:none!important}
+.main-content{padding-left:32px;padding-right:32px}
+.sidebar{width:224px;flex-basis:224px;padding-top:22px}
+.brand{padding-bottom:24px}
+.panel{border-radius:14px;box-shadow:0 10px 24px rgba(0,0,0,.18)}
+.scan-panel,.sources-panel{min-height:330px;padding:20px}
+.content-grid,.workspace-grid{gap:12px}
+.metrics-grid{gap:10px;margin:12px 0}
+.metric-card{padding:12px;border-radius:12px}
+.tech-map-panel{margin-bottom:12px;padding:18px 20px 20px}
+.findings-panel,.distribution-panel{min-height:220px;padding:18px 20px}
+.run-status{margin-top:12px;padding:14px 16px}
+@media(max-width:860px){
+  .sidebar{width:196px;flex-basis:196px;padding-left:14px;padding-right:14px}
+  .main-content{padding-left:18px;padding-right:18px}
+  .topbar{height:62px}
+  .hero{min-height:170px}
+}
+@media(max-width:680px){
+  .sidebar{width:100%;flex-basis:auto;min-height:0;padding:14px 16px 10px;border-right:0;border-bottom:1px solid var(--line)}
+  .app-shell{display:block}
+  .brand{padding:0 4px 12px}
+  .main-nav{display:flex;gap:4px;overflow:auto}
+  .nav-item{padding:8px 10px;white-space:nowrap}
+  .sidebar-note,.sidebar-footer{display:none}
+  .main-content{padding-left:14px;padding-right:14px}
+  .topbar{height:54px}
+  .secure-label{display:none}
+  .hero{padding-top:20px}
+  .hero h1{font-size:clamp(28px,9vw,40px)}
+  .workspace-grid,.content-grid{grid-template-columns:minmax(0,1fr)}
+  .metrics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
