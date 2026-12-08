@@ -73,6 +73,6 @@ Les valeurs de production doivent être saisies avec le gestionnaire d’environ
 
 ## Surveillance et agent réseau
 
-Le panneau « Centre opérations » permet de créer une règle de surveillance, de relancer une comparaison et de consulter l’historique D1. Les changements produisent une alerte et, si les deux variables webhook sont présentes, un POST signé par `x-blacktracer-signature: sha256=...`.
+Le panneau « Espace de suivi » permet de créer une règle de surveillance, de relancer une comparaison et de consulter l’historique D1. Les changements produisent une alerte et, si les deux variables webhook sont présentes, un POST signé par `x-blacktracer-signature: sha256=...`.
 
 Le Site ne fait pas de sockets brutes. Le script `agent/blacktracer_agent.py` traite les jobs explicitement autorisés, observe TCP 1-65535 et les bannières spontanées, avec UDP optionnel. Il n’exécute aucun test de vulnérabilité, exploit, brute-force ou authentification. Voir `agent/README.md`.
