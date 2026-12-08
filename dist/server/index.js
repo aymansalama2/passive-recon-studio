@@ -19,6 +19,25 @@ function decodeBase64(value) {
   return bytes;
 }
 
+function encodeJobToken(value) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function decodeJobToken(value) {
+  try {
+    const normalized = value.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((value.length + 3) % 4);
+    const binary = atob(normalized);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+}
+
 function jsonResponse(value, status = 200, extraHeaders = {}) {
   const headers = new Headers(JSON_HEADERS);
   for (const [key, valueItem] of Object.entries(extraHeaders)) {
@@ -215,7 +234,7 @@ function makeStats(nodes, evidence, security, targetCount) {
   };
 }
 
-async function analyzeTarget(rawUrl, options) {
+async function analyzeTarget(rawUrl, options, forcedJobId = null) {
   const targetUrl = normalizeUrl(rawUrl);
   const createdAt = nowIso();
   let response = null;
@@ -262,7 +281,7 @@ async function analyzeTarget(rawUrl, options) {
     security,
     recovery,
   };
-  const jobId = "tech-" + crypto.randomUUID().replaceAll("-", "").slice(0, 10);
+  const jobId = forcedJobId || "tech-" + encodeJobToken({ url: finalUrl, options });
   const report = {
     job_id: jobId,
     target_url: finalUrl,
@@ -293,6 +312,15 @@ function exportHtml(report) {
   return "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\"><title>Carte technologique — " + title + "</title></head><body><h1>Carte technologique de " + title + "</h1><pre>" + JSON.stringify(report, null, 2).replace(/[<>&]/g, "") + "</pre></body></html>";
 }
 
+function exportCsv(report) {
+  const cell = (value) => '"' + String(value ?? "").replace(/"/g, '""') + '"';
+  const rows = [["Technologie", "Version", "Couche", "Confiance", "Source", "URL cible"]];
+  for (const technology of report.technologies || []) {
+    rows.push([technology.name, technology.version, technology.layer, technology.confidence, technology.version_source || "public-signal", technology.target_url || report.target_url]);
+  }
+  return rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
+}
+
 async function handleApi(request, url) {
   const pathname = url.pathname;
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type" } });
@@ -315,11 +343,18 @@ async function handleApi(request, url) {
   }
   if (pathname.startsWith("/api/technology/jobs/")) {
     const parts = pathname.slice("/api/technology/jobs/".length).split("/").filter(Boolean);
-    const report = JOBS.get(parts[0]);
+    let report = JOBS.get(parts[0]);
+    if (!report && parts[0].startsWith("tech-")) {
+      const token = decodeJobToken(parts[0].slice(5));
+      if (token?.url) {
+        try { report = await analyzeTarget(token.url, token.options || {}, parts[0]); } catch { report = null; }
+      }
+    }
     if (!report) return jsonResponse({ error: "Cartographie introuvable." }, 404);
     if (parts.length === 1 && request.method === "GET") return jsonResponse(report);
     if (parts[1] === "cancel" && request.method === "POST") return jsonResponse({ ok: true });
     if (parts[1] === "export.json" && request.method === "GET") return jsonResponse(report, 200, { "content-disposition": "attachment; filename=carte-technologique.json" });
+    if (parts[1] === "export.csv" && request.method === "GET") return textResponse(exportCsv(report), 200, "text/csv; charset=utf-8", { "content-disposition": "attachment; filename=carte-technologique.csv" });
     if (parts[1] === "export.html" && request.method === "GET") return textResponse(exportHtml(report), 200, "text/html; charset=utf-8", { "content-disposition": "attachment; filename=carte-technologique.html" });
   }
   return jsonResponse({ error: "Route API introuvable." }, 404);
