@@ -27,6 +27,7 @@ const CONFIG = { ...CONFIG_SOURCE, active_methods: CONFIG_SOURCE.active_methods 
 const DEMO_REPORT = __DEMO_REPORT__;
 
 const JOBS = new Map();
+const AI_RESULTS = new Map();
 const MAX_PASSIVE_BYTES = 2_000_000;
 const MAX_PASSIVE_SUBDOMAINS = 50;
 const MAX_SECONDARY_MAPS = 2;
@@ -902,13 +903,268 @@ function activeRequestCount(results = []) {
 }
 
 function configForEnv(env) {
+  const ai = aiRuntimeConfig(env);
   return {
     ...CONFIG,
     sources: (CONFIG.sources || []).map((source) => ({
       ...source,
       configured: source.requires_key ? Boolean(env?.[source.requires_key]) : true,
     })),
+    ai: {
+      configured: ai.enabled,
+      provider: ai.provider || "heuristic",
+      model: ai.model,
+      mode: ai.enabled ? "llm" : "heuristic",
+      capabilities: ["evidence-summary", "priority-triage", "defensive-recommendations"],
+    },
   };
+}
+
+function aiRuntimeConfig(env) {
+  const provider = String(env?.BLACKTRACER_AI_PROVIDER || env?.AI_PROVIDER || "").trim().toLowerCase();
+  const baseUrl = String(env?.BLACKTRACER_AI_BASE_URL || env?.AI_BASE_URL || "").trim();
+  const apiKey = String(env?.BLACKTRACER_AI_API_KEY || env?.AI_API_KEY || env?.OPENAI_API_KEY || "").trim();
+  const model = String(env?.BLACKTRACER_AI_MODEL || env?.AI_MODEL || (provider === "ollama" ? "llama3.2" : "gpt-4o-mini")).trim();
+  const localProvider = new Set(["ollama", "lmstudio", "vllm", "local", "custom"]);
+  const enabled = Boolean(apiKey || (baseUrl && localProvider.has(provider)));
+  return { provider: provider || (baseUrl ? "custom" : "heuristic"), baseUrl, apiKey, model, enabled };
+}
+
+function truncateText(value, max = 1200) {
+  const text = String(value ?? "");
+  return text.length > max ? text.slice(0, max) + "…" : text;
+}
+
+function compactReportForAi(report) {
+  const targets = Array.isArray(report?.targets) ? report.targets : [];
+  const technologies = targets.flatMap((target) => (target.technologies || []).map((technology) => ({
+    name: technology.name,
+    version: technology.version,
+    version_status: technology.version_status,
+    layer: technology.layer,
+    kind: technology.kind,
+    confidence: technology.confidence,
+    source: technology.source,
+    source_url: technology.source_url,
+  }))).slice(0, 160);
+  const evidence = targets.flatMap((target) => (target.evidence || []).map((item) => ({
+    technology: item.technology,
+    value: truncateText(item.value, 320),
+    kind: item.kind,
+    source: item.source,
+    source_url: item.source_url,
+    confidence: item.confidence,
+    observed_at: item.observed_at,
+  }))).slice(0, 160);
+  const findings = [
+    ...(report?.findings || []),
+    ...targets.flatMap((target) => [...(target.findings || []), ...(target.security?.findings || [])]),
+  ].slice(0, 80).map((finding) => ({
+    level: finding.level,
+    severity: finding.severity,
+    title: truncateText(finding.title, 240),
+    detail: truncateText(finding.detail, 600),
+    recommendation: truncateText(finding.recommendation, 500),
+    method: finding.method,
+    evidence: truncateText(finding.evidence, 500),
+    source_url: finding.source_url,
+  }));
+  return {
+    target_url: report?.target_url,
+    target_host: report?.target_host,
+    status: report?.status,
+    mode: report?.mode,
+    stats: report?.stats || {},
+    security: targets.map((target) => ({
+      target_url: target.target_url,
+      score: target.security?.score,
+      grade: target.security?.grade,
+      checks: (target.security?.checks || []).slice(0, 40),
+    })),
+    technologies,
+    evidence,
+    findings,
+    warnings: (report?.warnings || []).slice(0, 30).map((item) => truncateText(item, 500)),
+    subdomains: (report?.subdomains || []).slice(0, 50),
+    related_domains: (report?.related_domains || []).slice(0, 50),
+    dns_records: (report?.dns_records || []).slice(0, 80),
+    source_results: (report?.source_results || []).slice(0, 40).map((source) => ({
+      id: source.id,
+      status: source.status,
+      count: source.count,
+      duration_ms: source.duration_ms,
+      note: truncateText(source.note, 400),
+      source_url: source.source_url,
+      configured: source.configured,
+    })),
+    port_scan: {
+      enabled: Boolean(report?.port_scan?.enabled),
+      scope: report?.port_scan?.scope,
+      open: (report?.port_scan?.open || []).slice(0, 30),
+    },
+    performance: {
+      total_ms: report?.performance?.total_ms,
+      slowest_operation: report?.performance?.slowest_operation,
+      stages: (report?.performance?.stages || []).slice(0, 40),
+      functions: (report?.performance?.functions || []).slice(0, 120),
+    },
+  };
+}
+
+function severityFromFinding(finding) {
+  const explicit = String(finding?.severity || "").toLowerCase();
+  if (["critical", "high", "medium", "low", "info"].includes(explicit)) return explicit;
+  const level = String(finding?.level || "").toLowerCase();
+  if (level === "warning" || level === "error") return "medium";
+  return "low";
+}
+
+function heuristicAiAnalysis(report, reason = "") {
+  const context = compactReportForAi(report);
+  const targetSecurity = context.security[0] || {};
+  const priorities = [];
+  for (const finding of context.findings.slice(0, 12)) {
+    const title = finding.title || "Observation publique";
+    if (priorities.some((item) => item.title === title)) continue;
+    priorities.push({
+      title,
+      severity: severityFromFinding(finding),
+      confidence: "observed",
+      rationale: finding.detail || "Signal observé dans la collecte publique.",
+      evidence: [finding.source_url || finding.method || "BlackTracer"].filter(Boolean),
+    });
+  }
+  if (context.port_scan.open.length) priorities.push({
+    title: "Services web répondant sur des ports courants",
+    severity: "medium",
+    confidence: "observed",
+    rationale: "Une réponse HTTP(S) a été observée sur un port web borné; cela ne constitue pas une preuve de vulnérabilité.",
+    evidence: context.port_scan.open.map((item) => item.target_url || `${item.host}:${item.port}`),
+  });
+  const recommendations = [...new Set([
+    ...context.findings.map((finding) => finding.recommendation).filter(Boolean),
+    context.technologies.some((technology) => technology.version_status === "exact") ? "Vérifier les versions explicitement exposées et planifier leur maintien à jour." : "Conserver une vérification régulière des signaux de version publique.",
+    context.performance.total_ms ? "Utiliser les durées par fonction pour ajuster les sources lentes ou indisponibles." : "Conserver le minutage par source pour suivre la couverture dans le temps.",
+  ])].slice(0, 8);
+  const technologySummary = context.technologies.slice(0, 40).map((technology) => ({
+    name: technology.name,
+    version: technology.version || "non exposée",
+    layer: technology.layer,
+    confidence: technology.confidence,
+    source_url: technology.source_url,
+  }));
+  const limitations = [
+    "Analyse fondée uniquement sur les observations publiques fournies par BlackTracer.",
+    "Une technologie détectée ne prouve ni une vulnérabilité ni une exploitabilité.",
+    "Les résultats passifs peuvent être incomplets, obsolètes ou nécessiter une validation humaine.",
+    ...context.warnings,
+  ].filter(Boolean).slice(0, 10);
+  return {
+    executive_summary: `Analyse locale de ${context.target_host || "la cible"}: ${context.technologies.length} signal(s) technologique(s), ${context.subdomains.length} sous-domaine(s) passif(s), ${context.dns_records.length} enregistrement(s) DNS et ${context.port_scan.open.length} service(s) web observé(s). Posture publique ${targetSecurity.grade || context.stats.security_grade || "non classée"}.`,
+    posture: { grade: targetSecurity.grade || context.stats.security_grade || "—", score: targetSecurity.score ?? context.stats.security_score ?? null },
+    priorities: priorities.slice(0, 16),
+    technology_summary: technologySummary,
+    attack_surface: {
+      targets: context.stats.target_maps ?? context.security.length,
+      subdomains: context.subdomains.length,
+      related_domains: context.related_domains.length,
+      dns_records: context.dns_records.length,
+      open_web_services: context.port_scan.open.length,
+      performance_ms: context.performance.total_ms || null,
+    },
+    recommendations,
+    limitations,
+    analysis_note: reason || "Aucun fournisseur LLM configuré; résultat produit par une analyse déterministe locale.",
+  };
+}
+
+function parseAiJson(value) {
+  if (value && typeof value === "object") return value;
+  const raw = String(value || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function normalizeAiAnalysis(value, report) {
+  const fallback = heuristicAiAnalysis(report);
+  if (!value || typeof value !== "object") return fallback;
+  const priorities = Array.isArray(value.priorities) ? value.priorities : (Array.isArray(value.priority_findings) ? value.priority_findings : fallback.priorities);
+  return {
+    executive_summary: truncateText(value.executive_summary || value.summary || fallback.executive_summary, 2500),
+    posture: {
+      grade: truncateText(value.posture?.grade || fallback.posture.grade, 40),
+      score: Number.isFinite(Number(value.posture?.score)) ? Number(value.posture.score) : fallback.posture.score,
+    },
+    priorities: priorities.slice(0, 16).map((item) => ({
+      title: truncateText(item?.title || "Observation", 240),
+      severity: severityFromFinding(item),
+      confidence: truncateText(item?.confidence || "à valider", 80),
+      rationale: truncateText(item?.rationale || item?.detail || "Observation issue des données fournies.", 700),
+      evidence: Array.isArray(item?.evidence) ? item.evidence.slice(0, 6).map((entry) => truncateText(entry, 500)) : [],
+    })),
+    technology_summary: (Array.isArray(value.technology_summary) ? value.technology_summary : fallback.technology_summary).slice(0, 60).map((item) => ({
+      name: truncateText(item?.name || "Technologie", 160),
+      version: truncateText(item?.version || "non exposée", 120),
+      layer: truncateText(item?.layer || "—", 80),
+      confidence: truncateText(item?.confidence || "à valider", 80),
+      source_url: truncateText(item?.source_url || "", 500),
+    })),
+    attack_surface: { ...fallback.attack_surface, ...(value.attack_surface || {}) },
+    recommendations: (Array.isArray(value.recommendations) ? value.recommendations : fallback.recommendations).slice(0, 10).map((item) => truncateText(item, 700)),
+    limitations: (Array.isArray(value.limitations) ? value.limitations : fallback.limitations).slice(0, 12).map((item) => truncateText(item, 700)),
+    analysis_note: truncateText(value.analysis_note || "Analyse générée à partir des preuves fournies.", 800),
+  };
+}
+
+async function callAiProvider(report, env) {
+  const config = aiRuntimeConfig(env);
+  if (!config.enabled) return { analysis: heuristicAiAnalysis(report), mode: "heuristic", provider: config.provider, model: config.model, provider_error: "Aucun fournisseur IA configuré." };
+  const startedMs = perfClock();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  const system = "Tu es l’analyste défensif de BlackTracer. Utilise exclusivement les observations fournies. N’invente aucune technologie, version, relation ou vulnérabilité. Distingue clairement observation, hypothèse et limite. Un port ouvert ou une version visible ne constitue pas une vulnérabilité. Réponds uniquement avec un objet JSON valide contenant executive_summary, posture {grade, score}, priorities [{title, severity, confidence, rationale, evidence}], technology_summary [{name, version, layer, confidence, source_url}], attack_surface, recommendations et limitations. Les citations doivent reprendre les URL ou identifiants présents dans les données.";
+  const user = JSON.stringify(compactReportForAi(report));
+  try {
+    const endpointBase = config.baseUrl.replace(/\/+$/, "") || "https://api.openai.com/v1";
+    const endpoint = /\/chat\/completions$/i.test(endpointBase) ? endpointBase : endpointBase + "/chat/completions";
+    const isOllama = config.provider === "ollama";
+    const body = {
+      model: config.model,
+      messages: [{ role: "system", content: system }, { role: "user", content: user }],
+      temperature: 0.1,
+      max_tokens: 1400,
+      ...(isOllama ? { stream: false, format: "json" } : { response_format: { type: "json_object" } }),
+    };
+    const response = await fetch(endpoint, {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "content-type": "application/json", accept: "application/json", ...(config.apiKey ? { authorization: "Bearer " + config.apiKey } : {}) },
+      body: JSON.stringify(body),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error("Fournisseur IA HTTP " + response.status);
+    const content = payload?.choices?.[0]?.message?.content ?? payload?.message?.content ?? payload?.response;
+    const parsed = parseAiJson(content);
+    if (!parsed) throw new Error("Réponse IA non JSON");
+    return { analysis: normalizeAiAnalysis(parsed, report), mode: "llm", provider: config.provider, model: config.model, duration_ms: roundMs(perfClock() - startedMs) };
+  } catch (error) {
+    return { analysis: heuristicAiAnalysis(report, error instanceof Error ? error.message : "Fournisseur IA indisponible."), mode: "heuristic", provider: config.provider, model: config.model, provider_error: error instanceof Error ? error.message : "Fournisseur IA indisponible.", duration_ms: roundMs(perfClock() - startedMs) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function analyzeReportWithAi(report, env, force = false) {
+  const cacheId = report?.job_id || "demo";
+  if (!force && AI_RESULTS.has(cacheId)) return AI_RESULTS.get(cacheId);
+  const result = await callAiProvider(report, env);
+  const response = { ...result, generated_at: nowIso(), job_id: report?.job_id || null };
+  AI_RESULTS.set(cacheId, response);
+  if (report?.job_id) {
+    report.ai_analysis = response;
+    await cacheReport(report);
+    await saveD1Report(report, env);
+  }
+  return response;
 }
 
 function normalizePassiveHost(value) {
@@ -1589,11 +1845,36 @@ function exportCsv(report) {
   return rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
 }
 
+async function resolveReport(jobId, env) {
+  if (!jobId) return null;
+  let report = JOBS.get(jobId);
+  if (!report) report = await readCachedReport(jobId);
+  if (!report) report = await readD1Report(jobId, env);
+  if (!report && jobId.startsWith("tech-")) {
+    const token = decodeJobToken(jobId.slice(5));
+    if (token?.url) {
+      try { report = await analyzeTarget(token.url, token.options || {}, jobId, env); } catch { report = null; }
+    }
+  }
+  return report;
+}
+
 async function handleApi(request, url, env) {
   const pathname = url.pathname;
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type" } });
   if (pathname === "/api/config" && request.method === "GET") return jsonResponse(configForEnv(env));
   if (pathname === "/api/technology/demo" && request.method === "GET") return jsonResponse(DEMO_REPORT);
+  if (pathname === "/api/ai/analyze" && request.method === "POST") {
+    let payload;
+    try { payload = await request.json(); } catch { return jsonResponse({ error: "Le corps JSON est invalide." }, 400); }
+    const report = payload?.demo === true ? DEMO_REPORT : await resolveReport(String(payload?.job_id || ""), env);
+    if (!report) return jsonResponse({ error: "Rapport introuvable pour l’analyse IA." }, 404);
+    try {
+      return jsonResponse(await analyzeReportWithAi(report, env, payload?.force === true));
+    } catch (caught) {
+      return jsonResponse({ error: caught instanceof Error ? caught.message : "Analyse IA indisponible." }, 502);
+    }
+  }
   if (pathname === "/api/technology/jobs" && request.method === "POST") {
     let payload;
     try { payload = await request.json(); } catch { return jsonResponse({ error: "Le corps JSON est invalide." }, 400); }
@@ -1615,18 +1896,11 @@ async function handleApi(request, url, env) {
   }
   if (pathname.startsWith("/api/technology/jobs/")) {
     const parts = pathname.slice("/api/technology/jobs/".length).split("/").filter(Boolean);
-    let report = JOBS.get(parts[0]);
-    if (!report) report = await readCachedReport(parts[0]);
-    if (!report) report = await readD1Report(parts[0], env);
-    if (!report && parts[0].startsWith("tech-")) {
-      const token = decodeJobToken(parts[0].slice(5));
-      if (token?.url) {
-        try { report = await analyzeTarget(token.url, token.options || {}, parts[0], env); } catch { report = null; }
-      }
-    }
+    const report = await resolveReport(parts[0], env);
     if (!report) return jsonResponse({ error: "Cartographie introuvable." }, 404);
     if (parts.length === 1 && request.method === "GET") return jsonResponse(report);
     if (parts[1] === "cancel" && request.method === "POST") return jsonResponse({ ok: true });
+    if (parts[1] === "ai" && request.method === "GET") return jsonResponse(await analyzeReportWithAi(report, env));
     if (parts[1] === "export.json" && request.method === "GET") return jsonResponse(report, 200, { "content-disposition": "attachment; filename=carte-technologique.json" });
     if (parts[1] === "export.csv" && request.method === "GET") return textResponse(exportCsv(report), 200, "text/csv; charset=utf-8", { "content-disposition": "attachment; filename=carte-technologique.csv" });
     if (parts[1] === "export.html" && request.method === "GET") return textResponse(exportHtml(report), 200, "text/html; charset=utf-8", { "content-disposition": "attachment; filename=carte-technologique.html" });
