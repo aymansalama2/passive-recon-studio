@@ -2414,7 +2414,12 @@ async function handleApi(request, url, env) {
     const rows = agentTokenMatches(request, env)
       ? await env.DB.prepare("SELECT agent_job_id, target_host, status, created_at, updated_at, expires_at FROM blacktracer_agent_jobs WHERE expires_at >= ? ORDER BY created_at DESC LIMIT 25").bind(Date.now()).all()
       : actor.ownerId || actor.clientId ? await env.DB.prepare("SELECT agent_job_id, target_host, status, created_at, updated_at, expires_at FROM blacktracer_agent_jobs WHERE (owner_id = ? OR client_id = ?) AND expires_at >= ? ORDER BY created_at DESC LIMIT 25").bind(actor.ownerId || "", actor.clientId || "", Date.now()).all() : { results: [] };
-    return jsonResponse({ available: true, rows: rows?.results || [] });
+    const summaries = (rows?.results || []).map((row) => {
+      let result = null;
+      try { result = row.result_json ? JSON.parse(row.result_json) : null; } catch { result = null; }
+      return { ...row, open_ports: Array.isArray(result?.ports) ? result.ports.length : 0, duration_ms: result?.duration_ms || null };
+    });
+    return jsonResponse({ available: true, rows: summaries });
   }
   if (pathname === "/api/agent/jobs" && request.method === "POST") {
     const blocked = accessFailure(request, env, actor, { write: true });

@@ -94,7 +94,7 @@ function renderOps() {
   if (jobs) {
     jobs.replaceChildren();
     if (!opsState.jobs.length) jobs.appendChild(opsNode("div", "bt-ops-muted", "Aucun job d’agent."));
-    opsState.jobs.slice(0, 6).forEach((item) => { const row = opsNode("div", "bt-ops-item"); row.appendChild(opsNode("strong", "", `${item.target_host} · ${item.status}`)); row.appendChild(opsNode("span", "", item.updated_at || item.created_at || "—")); jobs.appendChild(row); });
+    opsState.jobs.slice(0, 6).forEach((item) => { const row = opsNode("div", "bt-ops-item"); row.appendChild(opsNode("strong", "", `${item.target_host} · ${item.status}`)); row.appendChild(opsNode("span", "", `${item.open_ports ?? 0} port(s)/service(s) · ${item.duration_ms ?? "—"} ms · ${item.updated_at || item.created_at || "—"}`)); jobs.appendChild(row); });
   }
 }
 
