@@ -58,14 +58,15 @@ function textResponse(value, status = 200, contentType = "text/plain; charset=ut
   return new Response(value, { status, headers });
 }
 
-function staticResponse(pathname) {
+async function staticResponse(pathname) {
   const requested = pathname === "/" || pathname.endsWith("/") ? "/index.html" : pathname;
   const file = STATIC_FILES[requested] || (!requested.startsWith("/assets/") ? STATIC_FILES["/index.html"] : null);
   if (!file) return textResponse("Not found", 404);
-  return new Response(decodeBase64(file.data), {
+  const compressedBody = new Response(decodeBase64(file.data)).body;
+  const body = compressedBody ? compressedBody.pipeThrough(new DecompressionStream("gzip")) : null;
+  return new Response(body, {
     headers: {
       "content-type": file.contentType,
-      "content-encoding": "gzip",
       "cache-control": requested === "/index.html" ? "no-cache" : "public, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
     },
