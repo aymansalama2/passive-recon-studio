@@ -400,9 +400,9 @@ async function scanCommonWebPorts(targets) {
     const url = base.toString();
     try {
       const result = await requestMetadata(url, "HEAD", { timeoutMs: 2500, redirect: "manual" });
-      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "open", service: result.headers.server || scheme.slice(0, -1).toUpperCase(), http_status: result.response.status, server: result.headers.server || "", content_type: result.headers["content-type"] || "" };
+      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "open", reachability: result.response.status >= 500 ? "edge_or_proxy_response" : "http_endpoint_or_redirect", service: result.headers.server || scheme.slice(0, -1).toUpperCase(), http_status: result.response.status, server: result.headers.server || "", content_type: result.headers["content-type"] || "" };
     } catch (error) {
-      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "closed_or_filtered", service: "unknown", http_status: null, error: error instanceof Error ? error.message : "Service inaccessible" };
+      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "closed_or_filtered", reachability: "no_http_response", service: "unknown", http_status: null, error: error instanceof Error ? error.message : "Service inaccessible" };
     }
   })));
   return { status: "complete", ports: ACTIVE_WEB_PORTS, targets: selectedTargets.map((target) => target.target_url), probes, open: probes.filter((probe) => probe.state === "open") };
@@ -1251,7 +1251,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
     const portScan = portScanEnabled ? await scanCommonWebPorts(report.targets) : { status: "disabled", ports: ACTIVE_WEB_PORTS, targets: [], probes: [], open: [] };
     report.port_scan = { enabled: portScanEnabled, scope: portScanEnabled ? "2 hôtes maximum · 80/443/8080/8443" : "désactivé", probes: portScan.probes, open: portScan.open };
     report.targets[0].port_scan = portScan;
-    report.active_methods = [...activeChecks.results, { id: "web-port-probe", status: portScanEnabled ? "complete" : "disabled", count: portScan.probes.length, detail: portScanEnabled ? portScan.open.length + " service(s) HTTP(S) répondent sur les ports courants." : "Case de port scan non activée." }];
+    report.active_methods = [...activeChecks.results, { id: "dns-resolution", status: options.include_dns ? "complete" : "disabled", count: report.dns_records.length, detail: options.include_dns ? report.dns_records.length + " enregistrement(s) observé(s) via DNS-over-HTTPS public." : "Option DNS désactivée." }, { id: "subdomain-http-map", status: activeMode ? "complete" : "disabled", count: Math.max(0, report.targets.length - 1), detail: activeMode ? Math.max(0, report.targets.length - 1) + " carte(s) secondaire(s) HTTP construite(s) après autorisation." : "Aucun hôte passif sondé en mode passif." }, { id: "web-port-probe", status: portScanEnabled ? "complete" : "disabled", count: portScan.probes.length, detail: portScanEnabled ? portScan.open.length + " service(s) HTTP(S) répondent sur les ports courants; les statuts 5xx peuvent être générés par un proxy." : "Case de port scan non activée." }];
     if (portScan.open.length) report.findings.push({ level: "info", title: "Services web répondant sur des ports courants", detail: portScan.open.length + " réponse(s) HTTP(S) observée(s); un port ouvert n’est pas une vulnérabilité en soi." });
     const allTargets = report.targets;
     const allNodes = allTargets.flatMap((item) => item.technologies || []);
@@ -1335,7 +1335,7 @@ function exportCsv(report) {
   for (const relation of report.related_domains || []) rows.push(["relation", report.target_url, relation.host, "", relation.relation, relation.source, relation.detail]);
   for (const source of report.source_results || []) rows.push(["passive-source", report.target_url, source.id, source.status, "source", source.source_url, source.note]);
   for (const event of report.registration_events || []) rows.push(["rdap-event", report.target_url, event.action, event.date, "registration", event.source, "public metadata"]);
-  for (const probe of report.port_scan?.probes || []) rows.push(["port-service", probe.target_url, probe.host, probe.port + "/" + probe.scheme, "service", probe.service || "unknown", probe.state + (probe.http_status ? " · HTTP " + probe.http_status : "")]);
+  for (const probe of report.port_scan?.probes || []) rows.push(["port-service", probe.target_url, probe.host, probe.port + "/" + probe.scheme, "service", probe.service || "unknown", probe.state + " · " + (probe.reachability || "unknown") + (probe.http_status ? " · HTTP " + probe.http_status : "")]);
   for (const method of report.active_methods || []) rows.push(["active-method", report.target_url, method.id, method.status, "recon", "BlackTracer", method.detail]);
   for (const target of report.targets || []) for (const finding of target.security?.findings || []) rows.push(["security", target.target_url, finding.title, finding.severity, finding.level, finding.method, finding.detail]);
   return rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
