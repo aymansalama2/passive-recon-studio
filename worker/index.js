@@ -3,6 +3,10 @@ const CONFIG = __CONFIG__;
 const DEMO_REPORT = __DEMO_REPORT__;
 
 const JOBS = new Map();
+const MAX_PASSIVE_BYTES = 2_000_000;
+const MAX_PASSIVE_SUBDOMAINS = 50;
+const MAX_SECONDARY_MAPS = 2;
+const DNS_RECORD_TYPES = ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA"];
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
@@ -193,7 +197,7 @@ function buildSecurity(targetUrl, headers, httpStatus) {
 
 function makeSensors(status, options, counts, error) {
   const now = nowIso();
-  const skip = (id) => (id === "assets" && !options.include_assets) || (id === "subdomains" && !options.include_subdomains) || (id === "dns" && (!options.include_subdomains || !options.include_dns)) || (id === "public-artifacts" && !options.include_public_artifacts);
+  const skip = (id) => (id === "assets" && !options.include_assets) || (id === "subdomains" && !options.include_subdomains) || (id === "dns" && !options.include_dns) || (id === "public-artifacts" && !options.include_public_artifacts);
   return (CONFIG.technology_sensors || []).map((sensor) => {
     const isSkipped = skip(sensor.source_id);
     const sensorStatus = isSkipped ? "skipped" : status === "complete" ? "complete" : "error";
@@ -232,6 +236,200 @@ function makeStats(nodes, evidence, security, targetCount) {
     subdomains_found: 0,
     related_domains: 0,
     dns_records: 0,
+  };
+}
+
+function normalizePassiveHost(value) {
+  const host = String(value || "").trim().toLowerCase().replace(/^\*\./, "").replace(/\.$/, "");
+  if (!host || host.length > 253 || host.includes("..") || /[^a-z0-9._-]/i.test(host)) return null;
+  return host;
+}
+
+function inScopeHost(host, rootHost) {
+  return host === rootHost || host.endsWith("." + rootHost);
+}
+
+async function fetchPassiveJson(sourceUrl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(sourceUrl, {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        accept: "application/json,text/plain;q=0.8,*/*;q=0.1",
+        "user-agent": "Vigilis-Technology-Map/2.3 authorized-passive-surface",
+      },
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    if (text.length > MAX_PASSIVE_BYTES) throw new Error("Réponse de source passive trop volumineuse");
+    return JSON.parse(text);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function orderedHosts(values) {
+  return [...values].sort((left, right) => {
+    const depth = left.split(".").length - right.split(".").length;
+    return depth || left.localeCompare(right);
+  });
+}
+
+async function discoverCertificateNames(rootHost) {
+  if (rootHost.split(".").length < 2) return { names: [], sourceUrl: "", warning: "Certificate Transparency nécessite un domaine public." };
+  const queries = [
+    "https://api.certspotter.com/v1/issuances?domain=" + encodeURIComponent(rootHost) + "&include_subdomains=true&expand=dns_names",
+    "https://crt.sh/?q=%25." + encodeURIComponent(rootHost) + "&output=json",
+    "https://crt.sh/?q=" + encodeURIComponent(rootHost) + "&output=json",
+  ];
+  const errors = [];
+  for (const sourceUrl of queries) {
+    try {
+      const payload = await fetchPassiveJson(sourceUrl);
+      const names = new Set();
+      if (Array.isArray(payload)) {
+        for (const item of payload) {
+          const values = Array.isArray(item?.dns_names) ? item.dns_names : String(item?.name_value || "").split(/\r?\n/);
+          for (const raw of values) {
+            const host = normalizePassiveHost(raw);
+            if (host && host !== rootHost && inScopeHost(host, rootHost)) names.add(host);
+          }
+        }
+      }
+      if (names.size) return { names: orderedHosts(names), sourceUrl, warning: "" };
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "source inaccessible");
+    }
+  }
+  const detail = errors.length ? ": " + errors.slice(0, 2).join(", ") + "." : ": aucun nom retourné.";
+  return { names: [], sourceUrl: queries[0], warning: "Certificate Transparency indisponible" + detail };
+}
+
+async function queryPublicDns(host, recordType) {
+  const sourceUrl = "https://dns.google/resolve?name=" + encodeURIComponent(host) + "&type=" + recordType;
+  try {
+    const payload = await fetchPassiveJson(sourceUrl);
+    const answers = Array.isArray(payload?.Answer) ? payload.Answer : [];
+    return {
+      records: answers.filter((answer) => answer && answer.data).slice(0, 40).map((answer) => ({
+        host,
+        type: recordType,
+        value: String(answer.data),
+        source: "Google Public DNS",
+        source_url: sourceUrl,
+      })),
+      warnings: [],
+    };
+  } catch (error) {
+    return { records: [], warnings: ["DNS " + recordType + " indisponible: " + (error instanceof Error ? error.message : "source inaccessible") + "."] };
+  }
+}
+
+async function discoverPassiveSurface(rootHost, options) {
+  const subdomains = [];
+  const dnsRecords = [];
+  const relatedDomains = [];
+  const passiveSources = [];
+  const warnings = [];
+  const relationKeys = new Set();
+  const addRelated = (item) => {
+    const host = normalizePassiveHost(item.host);
+    const relation = String(item.relation || "");
+    if (!host || !relation || relationKeys.has(host + "|" + relation)) return;
+    relationKeys.add(host + "|" + relation);
+    relatedDomains.push({ ...item, host });
+  };
+
+  if (options.include_subdomains) {
+    const certificate = await discoverCertificateNames(rootHost);
+    const limit = Math.max(1, Math.min(Number(options.subdomain_limit) || MAX_PASSIVE_SUBDOMAINS, MAX_PASSIVE_SUBDOMAINS));
+    subdomains.push(...certificate.names.slice(0, limit));
+    if (certificate.warning) warnings.push(certificate.warning);
+    passiveSources.push({
+      id: "crt-sh",
+      name: "Certificate Transparency",
+      method: "crt.sh + Cert Spotter",
+      description: "Noms SAN de certificats publics; aucune brute-force ni connexion aux noms découverts.",
+    });
+    for (const host of certificate.names.slice(0, 500)) {
+      addRelated({
+        host,
+        relation: "certificate-name",
+        source: "Certificate Transparency",
+        source_url: certificate.sourceUrl,
+        detail: "Nom public observé dans un certificat; il n'est pas forcément un serveur actif.",
+      });
+    }
+    if (certificate.names.length > limit) warnings.push((certificate.names.length - limit) + " sous-domaines supplémentaires sont visibles mais ne sont pas cartographiés dans cette passe.");
+  }
+
+  if (options.include_dns) {
+    const dnsQueries = [...DNS_RECORD_TYPES.map((recordType) => ({ host: rootHost, recordType })), { host: "_dmarc." + rootHost, recordType: "TXT" }];
+    const results = await Promise.all(dnsQueries.map((query) => queryPublicDns(query.host, query.recordType)));
+    for (const result of results) {
+      dnsRecords.push(...result.records);
+      warnings.push(...result.warnings);
+    }
+    passiveSources.push({
+      id: "dns-google",
+      name: "DNS public",
+      method: "DNS-over-HTTPS",
+      description: "Enregistrements A, AAAA, CNAME, MX, NS, TXT, CAA, SOA et DMARC via un résolveur public.",
+    });
+    for (const record of dnsRecords) {
+      if (record.type === "CNAME") {
+        const host = normalizePassiveHost(record.value);
+        if (host) addRelated({ host, relation: "cname-target", source: record.source, source_url: record.source_url, detail: "Cible CNAME publiée par le domaine racine; elle peut appartenir à un fournisseur." });
+      }
+    }
+  }
+
+  return {
+    subdomains,
+    relatedDomains: relatedDomains.slice(0, 500),
+    dnsRecords,
+    passiveSources,
+    warnings: [...new Set(warnings)].slice(0, 12),
+  };
+}
+
+async function mapSecondaryTarget(targetUrl) {
+  let response = null;
+  let html = "";
+  let finalUrl = targetUrl;
+  let error = "";
+  try {
+    response = await fetch(targetUrl, {
+      method: "GET",
+      redirect: "follow",
+      headers: { accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", "user-agent": "Vigilis-Technology-Map/2.3 public-read-only" },
+    });
+    finalUrl = response.url || targetUrl;
+    html = await response.text();
+  } catch (caught) {
+    error = caught instanceof Error ? caught.message : "La cible n'a pas pu être lue.";
+  }
+  const headers = {};
+  if (response) for (const [key, value] of response.headers.entries()) headers[key.toLowerCase()] = value;
+  const httpStatus = response ? response.status : null;
+  const status = response && response.ok ? "complete" : "error";
+  if (response && !response.ok) error = "HTTP " + response.status;
+  const detection = response ? detectTechnologies(finalUrl, html, headers) : { nodes: [], evidence: [] };
+  const security = buildSecurity(finalUrl, headers, httpStatus || 0);
+  return {
+    target_url: finalUrl,
+    target_host: safeHost(finalUrl),
+    status,
+    http_status: httpStatus,
+    technologies: detection.nodes,
+    evidence: detection.evidence,
+    findings: [{ level: status === "complete" ? "info" : "warning", title: status === "complete" ? "Carte secondaire construite" : "Lecture de la cible interrompue", detail: status === "complete" ? detection.nodes.length + " signal(s) technologique(s) observé(s) depuis la réponse publique." : error || "La cible n'a pas répondu avec un statut exploitable." }],
+    warnings: error ? [error] : [],
+    security,
+    recovery: { status: "disabled", stack_masked: false, artifacts_checked: 0, signals_recovered: 0, source_maps: 0, confidence: "—", method: "Artefacts publics non activés pour les cartes secondaires.", note: "La carte secondaire reste bornée à la réponse publique.", artifacts: [] },
   };
 }
 
@@ -304,6 +502,44 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null) {
     dns_records: [],
     passive_sources: [],
   };
+  if (safeHost(finalUrl)) {
+    const surface = await discoverPassiveSurface(safeHost(finalUrl), options);
+    report.subdomains = surface.subdomains;
+    report.related_domains = surface.relatedDomains;
+    report.dns_records = surface.dnsRecords;
+    report.passive_sources = surface.passiveSources;
+    report.warnings.push(...surface.warnings);
+    if (surface.subdomains.length) {
+      const scheme = new URL(finalUrl).protocol || "https:";
+      const mappedHosts = surface.subdomains.slice(0, MAX_SECONDARY_MAPS);
+      const secondaryMaps = await Promise.all(mappedHosts.map((host) => mapSecondaryTarget(scheme + "//" + host + "/")));
+      report.targets.push(...secondaryMaps);
+      if (surface.subdomains.length > mappedHosts.length) report.warnings.push("La cartographie active des sous-domaines est limitée à " + MAX_SECONDARY_MAPS + " URL(s) par passe; la liste passive complète reste visible.");
+      report.findings.push({ level: "info", title: "Sous-domaines passifs cartographiés", detail: surface.subdomains.length + " nom(s) ont été observés via Certificate Transparency; " + secondaryMaps.length + " URL(s) ont reçu la même carte technologique.", });
+    }
+    if (surface.relatedDomains.length) report.findings.push({ level: "info", title: "Relations publiques observées", detail: surface.relatedDomains.length + " nom(s) sont associés par certificat ou CNAME; cela ne prouve ni une propriété commune ni un serveur exclusif." });
+    if (surface.dnsRecords.length) report.findings.push({ level: "info", title: "DNS public ajouté à la surface", detail: surface.dnsRecords.length + " enregistrement(s) DNS ont été collectés via DNS-over-HTTPS." });
+    const allTargets = report.targets;
+    const allNodes = allTargets.flatMap((item) => item.technologies || []);
+    const allEvidence = allTargets.flatMap((item) => item.evidence || []);
+    report.stats = makeStats(allNodes, allEvidence, security, allTargets.length);
+    for (const sensor of report.sensors) {
+      if (sensor.source_id === "subdomains") {
+        sensor.count = report.subdomains.length;
+        sensor.note = "" + report.subdomains.length + " nom(s) observé(s) dans les certificats publics.";
+      }
+      if (sensor.source_id === "dns") {
+        sensor.count = report.dns_records.length;
+        sensor.note = "" + report.dns_records.length + " enregistrement(s) DNS public(s).";
+      }
+      if (sensor.source_id === "target-maps") {
+        sensor.count = report.targets.length;
+        sensor.note = "" + report.targets.length + " URL(s) cartographiée(s) avec le même moteur.";
+      }
+      if (sensor.source_id === "map") sensor.count = report.targets.length;
+      if (sensor.source_id === "signatures") sensor.count = allNodes.length;
+    }
+  }
   JOBS.set(jobId, report);
   return report;
 }
@@ -337,6 +573,7 @@ async function handleApi(request, url) {
         include_subdomains: payload.include_subdomains !== false,
         include_dns: payload.include_dns !== false,
         include_public_artifacts: payload.include_public_artifacts !== false,
+        subdomain_limit: payload.subdomain_limit || MAX_PASSIVE_SUBDOMAINS,
       }));
     } catch (caught) {
       return jsonResponse({ error: caught instanceof Error ? caught.message : "Paramètres de cible invalides." }, 422);
