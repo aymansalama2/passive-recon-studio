@@ -12,6 +12,7 @@ const ACTIVE_METHOD_CATALOG = [
   { id: "dns-resolution", name: "Résolution DNS publique", category: "DNS", included: true, risk: "low", description: "Interroge un résolveur DNS-over-HTTPS public pour les types utiles au domaine." },
   { id: "subdomain-http-map", name: "Cartes HTTP des sous-domaines", category: "Surface", included: true, risk: "medium", description: "GET bornés sur les hôtes publics découverts, uniquement après autorisation active." },
   { id: "web-port-probe", name: "Ports web courants", category: "Services", included: true, risk: "medium", description: "Teste HTTP(S) sur 80, 443, 8080 et 8443, deux hôtes maximum; ce n’est pas un scan TCP/UDP complet." },
+  { id: "passive-vulnerability-review", name: "Revue passive de sécurité", category: "Validation", included: true, risk: "low", description: "Relève les contrôles visibles dans les réponses publiques; aucune exploitation, charge ou preuve de vulnérabilité n’est exécutée." },
   { id: "tcp-port-scan", name: "Scan TCP/UDP large", category: "Services", included: false, risk: "high", description: "Non exécuté par le Site public; nécessite un agent réseau dédié et un périmètre explicite." },
   { id: "dns-zone-transfer", name: "DNS AXFR / transfert de zone", category: "DNS", included: false, risk: "high", description: "Non exécuté automatiquement; nécessite une validation explicite du serveur DNS autorisé." },
   { id: "subdomain-bruteforce", name: "Brute-force de sous-domaines", category: "Discovery", included: false, risk: "high", description: "Non exécuté; la découverte reste passive ou limitée aux noms explicitement observés." },
@@ -23,11 +24,13 @@ const ACTIVE_METHOD_CATALOG = [
 
 const STATIC_FILES = __STATIC_FILES__;
 const CONFIG_SOURCE = __CONFIG__;
-const CONFIG = { ...CONFIG_SOURCE, active_methods: CONFIG_SOURCE.active_methods || ACTIVE_METHOD_CATALOG };
-const DEMO_REPORT = __DEMO_REPORT__;
+const CONFIG = { ...CONFIG_SOURCE, active_methods: ACTIVE_METHOD_CATALOG };
+const DEMO_REPORT = { ...__DEMO_REPORT__, method_catalog: ACTIVE_METHOD_CATALOG };
 
 const JOBS = new Map();
 const AI_RESULTS = new Map();
+const RATE_BUCKETS = new Map();
+let D1_SCHEMA_PROMISE = null;
 const MAX_PASSIVE_BYTES = 2_000_000;
 const MAX_PASSIVE_SUBDOMAINS = 50;
 const MAX_SECONDARY_MAPS = 2;
@@ -40,12 +43,18 @@ const ACTIVE_WEB_PORTS = [80, 443, 8080, 8443];
 const MAX_REDIRECT_HOPS = 5;
 const MAX_PORT_TARGETS = 2;
 const MAX_SOURCE_HOSTS = 250;
+const MAX_HISTORY_ROWS = 50;
+const MAX_WATCHLIST_ROWS = 25;
+const MAX_AGENT_RESULT_BYTES = 1_500_000;
+const DEFAULT_HISTORY_TTL_DAYS = 30;
+const DEFAULT_RATE_LIMIT_PER_MINUTE = 8;
 const DNS_RECORD_TYPES = ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA"];
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
   "access-control-allow-origin": "*",
+  "access-control-expose-headers": "Retry-After",
 };
 
 function perfClock() {
@@ -189,6 +198,173 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+function randomId(prefix) {
+  const suffix = globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}-${suffix}`;
+}
+
+function historyTtlMs(env) {
+  const days = Math.max(1, Math.min(Number(env?.BLACKTRACER_HISTORY_TTL_DAYS) || DEFAULT_HISTORY_TTL_DAYS, 365));
+  return days * 24 * 60 * 60 * 1000;
+}
+
+function requestActor(request) {
+  const ownerId = String(request.headers.get("oai-authenticated-user-id") || "").trim();
+  const email = String(request.headers.get("oai-authenticated-user-email") || "").trim();
+  const clientId = String(request.headers.get("x-blacktracer-client") || "").trim().slice(0, 160);
+  const ip = String(request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "anonymous").split(",")[0].trim().slice(0, 120);
+  return { ownerId, email, clientId, ip, key: `${ownerId || clientId || "anonymous"}|${ip}` };
+}
+
+function agentTokenMatches(request, env) {
+  const configured = String(env?.BLACKTRACER_AGENT_TOKEN || "");
+  const supplied = String(request.headers.get("x-blacktracer-agent-token") || "");
+  return Boolean(configured && supplied && configured === supplied);
+}
+
+function accessFailure(request, env, actor, options = {}) {
+  if (options.agent && !agentTokenMatches(request, env)) return jsonResponse({ error: "Agent non authentifié." }, 401);
+  if (env?.BLACKTRACER_REQUIRE_AUTH === "1" && !actor.ownerId && !agentTokenMatches(request, env)) {
+    return jsonResponse({ error: "Connexion requise pour cette opération." }, 401, { "www-authenticate": "ChatGPT" });
+  }
+  if (options.write && env?.BLACKTRACER_WRITE_KEY && !actor.ownerId && !agentTokenMatches(request, env)) {
+    const supplied = String(request.headers.get("x-blacktracer-key") || "");
+    if (!supplied || supplied !== String(env.BLACKTRACER_WRITE_KEY)) return jsonResponse({ error: "Autorisation d’écriture requise." }, 403);
+  }
+  return null;
+}
+
+function rateLimitFailure(request, actor, env, bucket = "scan") {
+  const limit = Math.max(1, Math.min(Number(env?.BLACKTRACER_RATE_LIMIT_PER_MINUTE) || DEFAULT_RATE_LIMIT_PER_MINUTE, 60));
+  const key = bucket + "|" + actor.key;
+  const now = Date.now();
+  const windowMs = 60_000;
+  const previous = RATE_BUCKETS.get(key) || [];
+  const recent = previous.filter((timestamp) => now - timestamp < windowMs);
+  if (recent.length >= limit) {
+    RATE_BUCKETS.set(key, recent);
+    const retryAfter = Math.max(1, Math.ceil((windowMs - (now - recent[0])) / 1000));
+    return jsonResponse({ error: "Limite de requêtes atteinte.", bucket, retry_after_seconds: retryAfter }, 429, { "retry-after": String(retryAfter) });
+  }
+  recent.push(now);
+  RATE_BUCKETS.set(key, recent);
+  return null;
+}
+
+async function ensureD1Schema(env) {
+  if (!env?.DB?.prepare) return false;
+  if (!D1_SCHEMA_PROMISE) {
+    D1_SCHEMA_PROMISE = (async () => {
+      const statements = [
+        `CREATE TABLE IF NOT EXISTS blacktracer_history (job_id TEXT PRIMARY KEY, owner_id TEXT, client_id TEXT, target_url TEXT NOT NULL, target_host TEXT, created_at TEXT NOT NULL, status TEXT NOT NULL, security_score INTEGER, report_json TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
+        `CREATE INDEX IF NOT EXISTS idx_blacktracer_history_owner ON blacktracer_history (owner_id, created_at)`,
+        `CREATE INDEX IF NOT EXISTS idx_blacktracer_history_client ON blacktracer_history (client_id, created_at)`,
+        `CREATE TABLE IF NOT EXISTS blacktracer_watchlist (watch_id TEXT PRIMARY KEY, owner_id TEXT, client_id TEXT, target_url TEXT NOT NULL, options_json TEXT NOT NULL, interval_hours INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, next_run_at INTEGER NOT NULL, last_run_at INTEGER, last_job_id TEXT, last_fingerprint TEXT, last_status TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+        `CREATE INDEX IF NOT EXISTS idx_blacktracer_watchlist_owner ON blacktracer_watchlist (owner_id, updated_at)`,
+        `CREATE TABLE IF NOT EXISTS blacktracer_alerts (alert_id TEXT PRIMARY KEY, watch_id TEXT NOT NULL, job_id TEXT, kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, delivered_at TEXT)`,
+        `CREATE TABLE IF NOT EXISTS blacktracer_agent_jobs (agent_job_id TEXT PRIMARY KEY, owner_id TEXT, client_id TEXT, target_host TEXT NOT NULL, options_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
+        `CREATE INDEX IF NOT EXISTS idx_blacktracer_agent_jobs_status ON blacktracer_agent_jobs (status, created_at)`,
+      ];
+      for (const statement of statements) await env.DB.prepare(statement).run();
+      return true;
+    })().catch(() => false);
+  }
+  const ready = await D1_SCHEMA_PROMISE;
+  if (!ready) D1_SCHEMA_PROMISE = null;
+  return ready;
+}
+
+function reportFingerprint(report) {
+  const targets = (report?.targets || []).map((target) => ({
+    host: target.target_host,
+    technologies: (target.technologies || []).map((item) => `${item.name}|${item.version || ""}`).sort(),
+    security: { score: target.security?.score, grade: target.security?.grade },
+  })).sort((left, right) => String(left.host).localeCompare(String(right.host)));
+  return JSON.stringify({
+    targets,
+    subdomains: [...(report?.subdomains || [])].sort(),
+    dns: (report?.dns_records || []).map((item) => `${item.host}|${item.type}|${item.value}`).sort(),
+    ports: (report?.port_scan?.open || []).map((item) => `${item.host}|${item.port}|${item.scheme}|${item.service || ""}`).sort(),
+  });
+}
+
+function setDiff(left = [], right = []) {
+  const a = new Set(left);
+  const b = new Set(right);
+  return { added: [...b].filter((item) => !a.has(item)).slice(0, 100), removed: [...a].filter((item) => !b.has(item)).slice(0, 100) };
+}
+
+function compareReports(previous, current) {
+  const tech = (report) => (report?.targets || []).flatMap((target) => (target.technologies || []).map((item) => `${item.name}|${item.version || ""}`));
+  const dns = (report) => (report?.dns_records || []).map((item) => `${item.host}|${item.type}|${item.value}`);
+  const ports = (report) => (report?.port_scan?.open || []).map((item) => `${item.host}|${item.port}|${item.scheme}|${item.service || ""}`);
+  const previousScore = previous?.targets?.[0]?.security?.score ?? null;
+  const currentScore = current?.targets?.[0]?.security?.score ?? null;
+  return {
+    changed: reportFingerprint(previous) !== reportFingerprint(current),
+    technologies: setDiff(tech(previous), tech(current)),
+    subdomains: setDiff(previous?.subdomains || [], current?.subdomains || []),
+    dns: setDiff(dns(previous), dns(current)),
+    ports: setDiff(ports(previous), ports(current)),
+    security_score_delta: previousScore == null || currentScore == null ? null : currentScore - previousScore,
+  };
+}
+
+async function hmacSha256Hex(secret, value) {
+  if (!globalThis.crypto?.subtle) return "";
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
+  return [...new Uint8Array(signature)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function sendWatchWebhook(watch, payload, env) {
+  const endpoint = String(env?.BLACKTRACER_WEBHOOK_URL || "").trim();
+  const secret = String(env?.BLACKTRACER_WEBHOOK_SECRET || "");
+  if (!endpoint || !secret) return { status: "not_configured" };
+  try {
+    const parsed = new URL(endpoint);
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error("Webhook HTTP(S) requis");
+    const body = JSON.stringify(payload);
+    const signature = await hmacSha256Hex(secret, body);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(parsed.toString(), { method: "POST", signal: controller.signal, headers: { "content-type": "application/json", "user-agent": "BlackTracer-Monitor/1.0", "x-blacktracer-signature": "sha256=" + signature }, body });
+      return { status: response.ok ? "delivered" : "failed", http_status: response.status, watch_id: watch?.watch_id };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error) {
+    return { status: "failed", error: error instanceof Error ? error.message : "Webhook indisponible", watch_id: watch?.watch_id };
+  }
+}
+
+async function runWatchlist(watch, env, actor) {
+  const previous = watch?.last_job_id ? (await readD1Report(watch.last_job_id, env)) || (await readHistoryReport(watch.last_job_id, env)) : null;
+  let options = {};
+  try { options = JSON.parse(watch?.options_json || "{}"); } catch { options = {}; }
+  const runActor = { ownerId: watch?.owner_id || actor?.ownerId || "", clientId: watch?.client_id || actor?.clientId || "" };
+  const report = await analyzeTarget(watch.target_url, { ...options, authorized: true }, null, env, runActor);
+  const diff = compareReports(previous, report);
+  const now = Date.now();
+  const intervalHours = Math.max(1, Math.min(Number(watch.interval_hours) || 24, 24 * 7));
+  const nextRun = now + intervalHours * 60 * 60 * 1000;
+  let webhook = { status: "not_configured" };
+  if (env?.DB?.prepare && await ensureD1Schema(env)) {
+    await env.DB.prepare("UPDATE blacktracer_watchlist SET next_run_at = ?, last_run_at = ?, last_job_id = ?, last_fingerprint = ?, last_status = ?, updated_at = ? WHERE watch_id = ?")
+      .bind(nextRun, now, report.job_id, reportFingerprint(report), report.status || "complete", nowIso(), watch.watch_id)
+      .run();
+    if (diff.changed) {
+      const payload = { event: "blacktracer.surface.changed", watch_id: watch.watch_id, job_id: report.job_id, target_url: report.target_url, generated_at: nowIso(), diff };
+      webhook = await sendWatchWebhook(watch, payload, env);
+      await env.DB.prepare("INSERT OR REPLACE INTO blacktracer_alerts (alert_id, watch_id, job_id, kind, payload_json, created_at, delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(randomId("alert"), watch.watch_id, report.job_id, "surface.changed", JSON.stringify({ diff, webhook }), nowIso(), webhook.status === "delivered" ? nowIso() : null)
+        .run();
+    }
+  }
+  return { watch_id: watch.watch_id, report, diff, webhook, next_run_at: nextRun };
+}
+
 function cacheKey(jobId) {
   return new Request("https://blacktracer-cache.invalid/api/technology/jobs/" + encodeURIComponent(jobId));
 }
@@ -217,12 +393,18 @@ async function readCachedReport(jobId) {
   }
 }
 
-async function saveD1Report(report, env) {
+async function saveD1Report(report, env, actor = null) {
   try {
     if (!env?.DB?.prepare || !report?.job_id) return false;
+    const expiresAt = Date.now() + historyTtlMs(env);
     await env.DB.prepare("INSERT OR REPLACE INTO blacktracer_jobs (job_id, target_url, created_at, report_json, expires_at) VALUES (?, ?, ?, ?, ?)")
-      .bind(report.job_id, report.target_url, report.created_at, JSON.stringify(report), Date.now() + 7 * 24 * 60 * 60 * 1000)
+      .bind(report.job_id, report.target_url, report.created_at, JSON.stringify(report), expiresAt)
       .run();
+    if (await ensureD1Schema(env)) {
+      await env.DB.prepare("INSERT OR REPLACE INTO blacktracer_history (job_id, owner_id, client_id, target_url, target_host, created_at, status, security_score, report_json, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(report.job_id, actor?.ownerId || null, actor?.clientId || null, report.target_url, report.target_host, report.created_at, report.status || "complete", report.stats?.security_score ?? report.targets?.[0]?.security?.score ?? null, JSON.stringify(report), expiresAt)
+        .run();
+    }
     return true;
   } catch {
     return false;
@@ -238,6 +420,74 @@ async function readD1Report(jobId, env) {
   } catch {
     return null;
   }
+}
+
+async function readHistoryReport(jobId, env) {
+  if (!env?.DB?.prepare || !jobId) return null;
+  try {
+    await ensureD1Schema(env);
+    const row = await env.DB.prepare("SELECT report_json, expires_at FROM blacktracer_history WHERE job_id = ? LIMIT 1").bind(jobId).first();
+    if (!row || Number(row.expires_at || 0) < Date.now()) return null;
+    return JSON.parse(row.report_json);
+  } catch {
+    return null;
+  }
+}
+
+async function readHistoryRows(env, actor, limit = MAX_HISTORY_ROWS) {
+  if (!env?.DB?.prepare || (!actor?.ownerId && !actor?.clientId)) return [];
+  try {
+    if (!(await ensureD1Schema(env))) return [];
+    const bounded = Math.max(1, Math.min(Number(limit) || MAX_HISTORY_ROWS, MAX_HISTORY_ROWS));
+    const column = actor.ownerId ? "owner_id" : "client_id";
+    const value = actor.ownerId || actor.clientId;
+    const rows = await env.DB.prepare(`SELECT job_id, target_url, target_host, created_at, status, security_score, expires_at FROM blacktracer_history WHERE ${column} = ? AND expires_at >= ? ORDER BY created_at DESC LIMIT ${bounded}`).bind(value, Date.now()).all();
+    return Array.isArray(rows?.results) ? rows.results : [];
+  } catch {
+    return [];
+  }
+}
+
+async function readWatchlistRows(env, actor) {
+  if (!env?.DB?.prepare || (!actor?.ownerId && !actor?.clientId)) return [];
+  try {
+    if (!(await ensureD1Schema(env))) return [];
+    const column = actor.ownerId ? "owner_id" : "client_id";
+    const value = actor.ownerId || actor.clientId;
+    const rows = await env.DB.prepare(`SELECT watch_id, target_url, interval_hours, enabled, next_run_at, last_run_at, last_job_id, last_status, created_at, updated_at FROM blacktracer_watchlist WHERE ${column} = ? ORDER BY updated_at DESC LIMIT ${MAX_WATCHLIST_ROWS}`).bind(value).all();
+    return Array.isArray(rows?.results) ? rows.results : [];
+  } catch {
+    return [];
+  }
+}
+
+async function readWatchlistRow(watchId, env) {
+  if (!env?.DB?.prepare || !watchId) return null;
+  try {
+    if (!(await ensureD1Schema(env))) return null;
+    return await env.DB.prepare("SELECT * FROM blacktracer_watchlist WHERE watch_id = ? LIMIT 1").bind(watchId).first();
+  } catch {
+    return null;
+  }
+}
+
+function watchMatchesActor(watch, actor, request, env) {
+  if (agentTokenMatches(request, env)) return true;
+  if (watch?.owner_id) return Boolean(actor?.ownerId && actor.ownerId === watch.owner_id);
+  return Boolean(actor?.clientId && watch?.client_id && actor.clientId === watch.client_id);
+}
+
+function sanitizeWatchOptions(payload) {
+  return {
+    authorized: true,
+    active_mode: payload?.active_mode !== false,
+    port_scan: payload?.port_scan === true,
+    include_assets: payload?.include_assets !== false,
+    include_subdomains: payload?.include_subdomains !== false,
+    include_dns: payload?.include_dns !== false,
+    include_public_artifacts: payload?.include_public_artifacts !== false,
+    subdomain_limit: Math.max(1, Math.min(Number(payload?.subdomain_limit) || MAX_PASSIVE_SUBDOMAINS, MAX_PASSIVE_SUBDOMAINS)),
+  };
 }
 
 async function fetchLimitedText(sourceUrl, options = {}) {
@@ -460,7 +710,7 @@ async function runActiveHttpChecks(pageUrl, html, headers, assets, artifacts, ti
 
 function publicProbeHost(host) {
   const value = String(host || "").toLowerCase();
-  if (!value || value === "localhost" || value.endsWith(".localhost") || value === "127.0.0.1" || value === "::1" || value.startsWith("10.") || value.startsWith("192.168.") || /^172\.(1[6-9]|2\d|3[01])\./.test(value)) return false;
+  if (!value || value === "localhost" || value.endsWith(".localhost") || value === "::1" || value === "0.0.0.0" || value.startsWith("127.") || value.startsWith("10.") || value.startsWith("192.168.") || value.startsWith("169.254.") || /^172\.(1[6-9]|2\d|3[01])\./.test(value) || /^(fc|fd)[0-9a-f]{2}:/i.test(value) || /^fe80:/i.test(value)) return false;
   return true;
 }
 
@@ -902,11 +1152,17 @@ function activeRequestCount(results = []) {
   return results.filter((item) => requestMethods.has(item.id)).reduce((sum, item) => sum + (item.count || 0), 0);
 }
 
-function configForEnv(env) {
+function configForEnv(env, actor = null) {
   const ai = aiRuntimeConfig(env);
+  const advancedPassiveSources = [
+    { id: "hackertarget-hostsearch", name: "HackerTarget Hostsearch", method: "Passive DNS CSV", description: "Source passive publique bornée.", optional: true, requires_key: null },
+    { id: "rapiddns-subdomains", name: "RapidDNS", method: "Passive DNS HTML", description: "Source passive publique bornée.", optional: true, requires_key: null },
+    { id: "robtex-passive-dns", name: "Robtex", method: "Passive DNS JSON", description: "Source passive publique bornée.", optional: true, requires_key: null },
+    { id: "subdomain-center", name: "Subdomain Center", method: "Passive DNS JSON", description: "Source passive publique bornée.", optional: true, requires_key: null },
+  ];
   return {
     ...CONFIG,
-    sources: (CONFIG.sources || []).map((source) => ({
+    sources: [...(CONFIG.sources || []), ...advancedPassiveSources].map((source) => ({
       ...source,
       configured: source.requires_key ? Boolean(env?.[source.requires_key]) : true,
     })),
@@ -916,6 +1172,26 @@ function configForEnv(env) {
       model: ai.model,
       mode: ai.enabled ? "llm" : "heuristic",
       capabilities: ["evidence-summary", "priority-triage", "defensive-recommendations"],
+    },
+    history: {
+      enabled: Boolean(env?.DB?.prepare),
+      retention_days: Math.max(1, Math.min(Number(env?.BLACKTRACER_HISTORY_TTL_DAYS) || DEFAULT_HISTORY_TTL_DAYS, 365)),
+      signed_in: Boolean(actor?.ownerId),
+    },
+    monitoring: {
+      watchlist: Boolean(env?.DB?.prepare),
+      webhook: Boolean(env?.BLACKTRACER_WEBHOOK_URL),
+      scheduler: Boolean(env?.BLACKTRACER_SCHEDULER_KEY),
+    },
+    authentication: {
+      required_for_scans: env?.BLACKTRACER_REQUIRE_AUTH === "1",
+      signed_in: Boolean(actor?.ownerId),
+      sign_in_path: "/signin-with-chatgpt?returnTo=/",
+    },
+    agent: {
+      configured: Boolean(env?.BLACKTRACER_AGENT_TOKEN),
+      capabilities: ["tcp-connect-all-ports", "service-banner-observation", "udp-best-effort"],
+      vulnerability_mode: "passive-only",
     },
   };
 }
@@ -1291,6 +1567,26 @@ async function collectPassiveSource(definition) {
   }
 }
 
+async function collectPassiveTextSource(definition) {
+  const startedMs = perfClock();
+  try {
+    const requestUrl = typeof definition.requestUrl === "function" ? definition.requestUrl() : definition.requestUrl || definition.url;
+    const result = await fetchLimitedText(requestUrl, { headers: definition.headers, timeoutMs: definition.timeoutMs || 7000, maxBytes: definition.maxBytes || 600_000, accept: definition.accept || "text/plain,text/html,application/json;q=0.9,*/*;q=0.1" });
+    const parsed = definition.parseText(result.text, result.response);
+    return {
+      descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url, optional: Boolean(definition.optional), requires_key: null, configured: true },
+      result: { id: definition.id, status: "complete", count: parsed.count, note: parsed.note || "Résultat public reçu.", source_url: definition.url, duration_ms: roundMs(perfClock() - startedMs), configured: true },
+      parsed,
+    };
+  } catch (error) {
+    return {
+      descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url, optional: Boolean(definition.optional), requires_key: null, configured: true },
+      result: { id: definition.id, status: "unavailable", count: 0, note: error instanceof Error ? error.message : "Source inaccessible.", source_url: definition.url, duration_ms: roundMs(perfClock() - startedMs), configured: true },
+      parsed: { count: 0, note: "Source inaccessible.", archivedUrls: [], hosts: [], registrationEvents: [] },
+    };
+  }
+}
+
 function unconfiguredPassiveSource(definition) {
   return {
     descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url, optional: true, requires_key: definition.requiredEnv, configured: false },
@@ -1496,9 +1792,66 @@ async function discoverPassiveSurface(rootHost, options, env = null) {
         },
       },
     ];
+    const escapedRootHost = rootHost.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const advancedDefinitions = [
+      {
+        id: "hackertarget-hostsearch",
+        name: "HackerTarget Hostsearch",
+        method: "Passive DNS CSV",
+        description: "Sous-domaines déjà indexés par HackerTarget; aucune connexion n’est envoyée aux hôtes retournés.",
+        url: "https://api.hackertarget.com/hostsearch/?q=" + encodeURIComponent(rootHost),
+        parseText: (text) => {
+          const hosts = [...new Set(String(text || "").split(/\r?\n/).map((line) => toScopedHost(line.split(",")[0])).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) Passive DNS public(s)", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+      {
+        id: "rapiddns-subdomains",
+        name: "RapidDNS",
+        method: "Passive DNS HTML",
+        description: "Noms de sous-domaines exposés dans la page publique RapidDNS; résultat borné et dédupliqué.",
+        url: "https://rapiddns.io/subdomain/" + encodeURIComponent(rootHost) + "?full=1",
+        parseText: (text) => {
+          const pattern = new RegExp("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+" + escapedRootHost, "gi");
+          const hosts = [...new Set((String(text || "").match(pattern) || []).map(toScopedHost).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) détecté(s) dans RapidDNS", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+      {
+        id: "robtex-passive-dns",
+        name: "Robtex",
+        method: "Passive DNS JSON",
+        description: "Réponses Passive DNS publiques de Robtex; aucun probe vers la cible n’est réalisé.",
+        url: "https://freeapi.robtex.com/pdns/forward/" + encodeURIComponent(rootHost),
+        parseText: (text) => {
+          let values = [];
+          try {
+            const parsed = JSON.parse(text);
+            values = Array.isArray(parsed) ? parsed : [parsed];
+          } catch {
+            values = String(text || "").split(/\r?\n/).map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
+          }
+          const hosts = [...new Set(values.flatMap((item) => [item?.rrname, item?.name, item?.hostname, item?.record_value, item?.rrdata]).map(toScopedHost).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) retourné(s) par Robtex", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+      {
+        id: "subdomain-center",
+        name: "Subdomain Center",
+        method: "Passive DNS JSON",
+        description: "Résultats publics de Subdomain Center, utilisés uniquement comme source d’observation.",
+        url: "https://api.subdomain.center/?domain=" + encodeURIComponent(rootHost),
+        parse: (payload) => {
+          const values = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.subdomains) ? payload.subdomains : [];
+          const hosts = [...new Set(values.map((item) => typeof item === "string" ? item : item?.domain || item?.hostname || item?.name).map(toScopedHost).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) retourné(s) par Subdomain Center", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+    ];
     const sourceResultsBatch = await Promise.all([
       ...sourceDefinitions.map((definition) => collectPassiveSource(definition)),
       ...optionalDefinitions.map((definition) => env?.[definition.requiredEnv] ? collectPassiveSource(definition) : unconfiguredPassiveSource(definition)),
+      ...advancedDefinitions.map((definition) => definition.parseText ? collectPassiveTextSource(definition) : collectPassiveSource(definition)),
       collectCommonCrawlSource(rootHost),
     ]);
     for (const sourceResult of sourceResultsBatch) {
@@ -1571,7 +1924,7 @@ async function mapSecondaryTarget(targetUrl) {
   };
 }
 
-async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
+async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null, actor = null) {
   const performanceReport = createPerformance();
   const targetUrl = normalizeUrl(rawUrl);
   const createdAt = nowIso();
@@ -1654,7 +2007,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
     entry_points: activeChecks.entryPoints,
     favicon: activeChecks.favicon,
   };
-  const jobId = forcedJobId || "tech-" + encodeJobToken({ url: finalUrl, options });
+  const jobId = forcedJobId || "tech-" + encodeJobToken({ url: finalUrl, options, nonce: createdAt });
   const report = {
     job_id: jobId,
     target_url: finalUrl,
@@ -1723,7 +2076,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
       if (method.id === "standard-endpoints" && !options.include_public_artifacts) return { ...method, status: "disabled", count: 0, detail: "Option artefacts publics désactivée." };
       return method;
     });
-    report.active_methods = [...gatedActiveMethods, { id: "dns-resolution", status: options.include_dns ? "complete" : "disabled", count: report.dns_records.length, duration_ms: options.include_dns ? surface.dnsOperations.reduce((sum, item) => sum + (item.duration_ms || 0), 0) : 0, detail: options.include_dns ? report.dns_records.length + " enregistrement(s) observé(s) via DNS-over-HTTPS public." : "Option DNS désactivée." }, { id: "subdomain-http-map", status: activeMode && options.include_subdomains ? "complete" : "disabled", count: activeMode && options.include_subdomains ? Math.max(0, report.targets.length - 1) : 0, duration_ms: activeMode && options.include_subdomains ? report.targets.slice(1).reduce((sum, item) => sum + (item.duration_ms || 0), 0) : 0, detail: activeMode && options.include_subdomains ? Math.max(0, report.targets.length - 1) + " carte(s) secondaire(s) HTTP construite(s) après autorisation." : "Option sous-domaines désactivée ou mode passif." }, { id: "web-port-probe", status: portScanEnabled ? "complete" : "disabled", count: portScan.probes.length, duration_ms: portScan.duration_ms || 0, detail: portScanEnabled ? portScan.open.length + " service(s) HTTP(S) répondent sur les ports courants; les statuts 5xx peuvent être générés par un proxy." : "Case de port scan non activée." }];
+    report.active_methods = [...gatedActiveMethods, { id: "dns-resolution", status: options.include_dns ? "complete" : "disabled", count: report.dns_records.length, duration_ms: options.include_dns ? surface.dnsOperations.reduce((sum, item) => sum + (item.duration_ms || 0), 0) : 0, detail: options.include_dns ? report.dns_records.length + " enregistrement(s) observé(s) via DNS-over-HTTPS public." : "Option DNS désactivée." }, { id: "subdomain-http-map", status: activeMode && options.include_subdomains ? "complete" : "disabled", count: activeMode && options.include_subdomains ? Math.max(0, report.targets.length - 1) : 0, duration_ms: activeMode && options.include_subdomains ? report.targets.slice(1).reduce((sum, item) => sum + (item.duration_ms || 0), 0) : 0, detail: activeMode && options.include_subdomains ? Math.max(0, report.targets.length - 1) + " carte(s) secondaire(s) HTTP construite(s) après autorisation." : "Option sous-domaines désactivée ou mode passif." }, { id: "web-port-probe", status: portScanEnabled ? "complete" : "disabled", count: portScan.probes.length, duration_ms: portScan.duration_ms || 0, detail: portScanEnabled ? portScan.open.length + " service(s) HTTP(S) répondent sur les ports courants; les statuts 5xx peuvent être générés par un proxy." : "Case de port scan non activée." }, { id: "passive-vulnerability-review", status: "complete", count: security.findings.length, duration_ms: security.checks.length ? security.checks.reduce((sum, item) => sum + (item.duration_ms || 0), 0) : 0, detail: security.findings.length + " observation(s) de posture publique; aucune exploitation ni test destructif." }];
     for (const asset of assetScan.assets) addPerformanceRow(performanceReport, "functions", "asset-fetch:" + asset.path, asset.duration_ms, { kind: "same-origin-asset", status: asset.status, analyzed: asset.analyzed });
     for (const artifact of recovery.artifacts || []) addPerformanceRow(performanceReport, "functions", "artifact-fetch:" + artifact.path, artifact.duration_ms, { kind: "public-artifact", status: artifact.status, public: artifact.public });
     for (const source of surface.sourceResults || []) addPerformanceRow(performanceReport, "functions", "passive-source:" + source.id, source.duration_ms, { kind: "passive-source", status: source.status, count: source.count, configured: source.configured !== false });
@@ -1802,7 +2155,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
     cache: cached ? "edge" : "best-effort",
     durable_store: d1Expected ? "D1" : "Binding D1 absent ou indisponible; repli par jeton",
   };
-  const durable = await saveD1Report(report, env);
+  const durable = await saveD1Report(report, env, actor);
   if (d1Expected && !durable) report.persistence.durable_store = "Binding D1 indisponible; repli par jeton";
   finishPerformanceStage(persistenceStage, { cache: cached ? "edge" : "best-effort", d1: durable ? "saved" : "unavailable" });
   finalizePerformance(performanceReport);
@@ -1818,7 +2171,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
   }
   JOBS.set(jobId, report);
   await cacheReport(report);
-  await saveD1Report(report, env);
+  await saveD1Report(report, env, actor);
   return report;
 }
 
@@ -1850,6 +2203,7 @@ async function resolveReport(jobId, env) {
   let report = JOBS.get(jobId);
   if (!report) report = await readCachedReport(jobId);
   if (!report) report = await readD1Report(jobId, env);
+  if (!report) report = await readHistoryReport(jobId, env);
   if (!report && jobId.startsWith("tech-")) {
     const token = decodeJobToken(jobId.slice(5));
     if (token?.url) {
@@ -1859,10 +2213,95 @@ async function resolveReport(jobId, env) {
   return report;
 }
 
+async function readHistoryOwner(jobId, env) {
+  if (!env?.DB?.prepare || !jobId) return null;
+  try {
+    if (!(await ensureD1Schema(env))) return null;
+    return await env.DB.prepare("SELECT owner_id, client_id, expires_at FROM blacktracer_history WHERE job_id = ? LIMIT 1").bind(jobId).first();
+  } catch {
+    return null;
+  }
+}
+
+function historyMatchesActor(row, actor) {
+  if (!row || !actor) return false;
+  if (row.owner_id) return Boolean(actor.ownerId && actor.ownerId === row.owner_id);
+  return Boolean(actor.clientId && row.client_id && actor.clientId === row.client_id);
+}
+
+async function readAgentJob(agentJobId, env) {
+  if (!env?.DB?.prepare || !agentJobId) return null;
+  try {
+    if (!(await ensureD1Schema(env))) return null;
+    return await env.DB.prepare("SELECT * FROM blacktracer_agent_jobs WHERE agent_job_id = ? LIMIT 1").bind(agentJobId).first();
+  } catch {
+    return null;
+  }
+}
+
+function agentJobMatchesActor(job, actor, request, env) {
+  if (agentTokenMatches(request, env)) return true;
+  if (job?.owner_id) return Boolean(actor?.ownerId && actor.ownerId === job.owner_id);
+  return Boolean(actor?.clientId && job?.client_id && actor.clientId === job.client_id);
+}
+
+function normalizeAgentHost(value, allowPrivate = false) {
+  const raw = String(value || "").trim();
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw;
+  const parsed = new URL(candidate);
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.pathname !== "/" && parsed.pathname !== "") throw new Error("Hôte agent invalide.");
+  const host = normalizePassiveHost(parsed.hostname);
+  if (!host) throw new Error("Hôte agent invalide.");
+  if (!allowPrivate && !publicProbeHost(host)) throw new Error("Les cibles privées nécessitent allow_private explicite.");
+  return host;
+}
+
+function sanitizeAgentResult(payload) {
+  const ports = Array.isArray(payload?.ports) ? payload.ports.slice(0, 4096).map((item) => ({
+    port: Math.max(1, Math.min(65535, Number(item?.port) || 0)),
+    protocol: String(item?.protocol || "tcp").toLowerCase() === "udp" ? "udp" : "tcp",
+    state: String(item?.state || "open").slice(0, 24),
+    service: truncateText(item?.service || "unknown", 80),
+    banner: truncateText(item?.banner || "", 240),
+    duration_ms: roundMs(item?.duration_ms),
+  })).filter((item) => item.port > 0) : [];
+  return {
+    status: String(payload?.status || "complete").slice(0, 24),
+    ports,
+    services: ports,
+    duration_ms: roundMs(payload?.duration_ms),
+    completed_at: String(payload?.completed_at || nowIso()).slice(0, 64),
+    limitations: Array.isArray(payload?.limitations) ? payload.limitations.slice(0, 20).map((item) => truncateText(item, 300)) : [],
+    agent_version: truncateText(payload?.agent_version || "unknown", 80),
+  };
+}
+
+async function runDueWatchlist(env, limit = 10) {
+  if (!env?.DB?.prepare || !(await ensureD1Schema(env))) return { available: false, processed: 0, results: [] };
+  const bounded = Math.max(1, Math.min(Number(limit) || 10, 25));
+  let rows = [];
+  try {
+    const result = await env.DB.prepare("SELECT * FROM blacktracer_watchlist WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT " + bounded).bind(Date.now()).all();
+    rows = Array.isArray(result?.results) ? result.results : [];
+  } catch {
+    return { available: true, processed: 0, results: [], error: "Watchlist indisponible." };
+  }
+  const results = [];
+  for (const watch of rows) {
+    try {
+      results.push(await runWatchlist(watch, env, { ownerId: watch.owner_id || "", clientId: watch.client_id || "" }));
+    } catch (error) {
+      results.push({ watch_id: watch.watch_id, error: error instanceof Error ? error.message : "Re-scan indisponible." });
+    }
+  }
+  return { available: true, processed: results.length, results };
+}
+
 async function handleApi(request, url, env) {
+  const actor = requestActor(request);
   const pathname = url.pathname;
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type" } });
-  if (pathname === "/api/config" && request.method === "GET") return jsonResponse(configForEnv(env));
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,DELETE,OPTIONS", "access-control-allow-headers": "Content-Type, X-BlackTracer-Client, X-BlackTracer-Key, X-BlackTracer-Agent-Token, X-BlackTracer-Scheduler-Key" } });
+  if (pathname === "/api/config" && request.method === "GET") return jsonResponse(configForEnv(env, actor));
   if (pathname === "/api/technology/demo" && request.method === "GET") return jsonResponse(DEMO_REPORT);
   if (pathname === "/api/ai/analyze" && request.method === "POST") {
     let payload;
@@ -1876,6 +2315,10 @@ async function handleApi(request, url, env) {
     }
   }
   if (pathname === "/api/technology/jobs" && request.method === "POST") {
+    const blocked = accessFailure(request, env, actor);
+    if (blocked) return blocked;
+    const limited = rateLimitFailure(request, actor, env, "scan");
+    if (limited) return limited;
     let payload;
     try { payload = await request.json(); } catch { return jsonResponse({ error: "Le corps JSON est invalide." }, 400); }
     if (payload?.authorized !== true) return jsonResponse({ error: "Confirmez votre autorisation avant de lancer la cartographie." }, 422);
@@ -1889,10 +2332,141 @@ async function handleApi(request, url, env) {
         include_dns: payload.include_dns !== false,
         include_public_artifacts: payload.include_public_artifacts !== false,
         subdomain_limit: payload.subdomain_limit || MAX_PASSIVE_SUBDOMAINS,
-      }, null, env));
+      }, null, env, actor));
     } catch (caught) {
       return jsonResponse({ error: caught instanceof Error ? caught.message : "Paramètres de cible invalides." }, 422);
     }
+  }
+  if (pathname === "/api/history" && request.method === "GET") {
+    const blocked = accessFailure(request, env, actor);
+    if (blocked) return blocked;
+    return jsonResponse({ available: Boolean(env?.DB?.prepare), rows: await readHistoryRows(env, actor, url.searchParams.get("limit")) });
+  }
+  if (pathname.startsWith("/api/history/") && !pathname.endsWith("/compare") && request.method === "GET") {
+    const jobId = decodeURIComponent(pathname.slice("/api/history/".length));
+    const owner = await readHistoryOwner(jobId, env);
+    if (!historyMatchesActor(owner, actor)) return jsonResponse({ error: "Historique non accessible." }, 403);
+    const report = await readHistoryReport(jobId, env);
+    return report ? jsonResponse(report) : jsonResponse({ error: "Historique introuvable ou expiré." }, 404);
+  }
+  if (pathname === "/api/history/compare" && request.method === "GET") {
+    const leftId = String(url.searchParams.get("left") || "");
+    const rightId = String(url.searchParams.get("right") || "");
+    const leftOwner = await readHistoryOwner(leftId, env);
+    const rightOwner = await readHistoryOwner(rightId, env);
+    if (!historyMatchesActor(leftOwner, actor) || !historyMatchesActor(rightOwner, actor)) return jsonResponse({ error: "Comparaison non accessible." }, 403);
+    const [left, right] = await Promise.all([readHistoryReport(leftId, env), readHistoryReport(rightId, env)]);
+    if (!left || !right) return jsonResponse({ error: "Les deux rapports sont nécessaires." }, 404);
+    return jsonResponse({ left: leftId, right: rightId, diff: compareReports(left, right) });
+  }
+  if (pathname === "/api/watchlist" && request.method === "GET") {
+    const blocked = accessFailure(request, env, actor);
+    if (blocked) return blocked;
+    return jsonResponse({ available: Boolean(env?.DB?.prepare), rows: await readWatchlistRows(env, actor) });
+  }
+  if (pathname === "/api/watchlist" && request.method === "POST") {
+    const blocked = accessFailure(request, env, actor, { write: true });
+    if (blocked) return blocked;
+    const limited = rateLimitFailure(request, actor, env, "watchlist");
+    if (limited) return limited;
+    let payload;
+    try { payload = await request.json(); } catch { return jsonResponse({ error: "Le corps JSON est invalide." }, 400); }
+    if (payload?.authorized !== true) return jsonResponse({ error: "Confirmez votre autorisation avant d’activer la surveillance." }, 422);
+    if (!actor.ownerId && !actor.clientId) return jsonResponse({ error: "Identité de session ou identifiant client requis." }, 401);
+    try {
+      if (!(await ensureD1Schema(env))) return jsonResponse({ error: "Le binding D1 est indisponible." }, 503);
+      const targetUrl = normalizeUrl(payload.url);
+      const intervalHours = Math.max(1, Math.min(Number(payload.interval_hours) || 24, 24 * 7));
+      const watchId = randomId("watch");
+      const now = Date.now();
+      await env.DB.prepare("INSERT INTO blacktracer_watchlist (watch_id, owner_id, client_id, target_url, options_json, interval_hours, enabled, next_run_at, last_run_at, last_job_id, last_fingerprint, last_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL, NULL, NULL, 'scheduled', ?, ?)")
+        .bind(watchId, actor.ownerId || null, actor.clientId || null, targetUrl, JSON.stringify(sanitizeWatchOptions(payload)), intervalHours, now + intervalHours * 60 * 60 * 1000, nowIso(), nowIso()).run();
+      return jsonResponse({ watch_id: watchId, target_url: targetUrl, interval_hours: intervalHours, next_run_at: now + intervalHours * 60 * 60 * 1000 }, 201);
+    } catch (error) {
+      return jsonResponse({ error: error instanceof Error ? error.message : "Surveillance invalide." }, 422);
+    }
+  }
+  if (pathname.startsWith("/api/watchlist/")) {
+    const parts = pathname.slice("/api/watchlist/".length).split("/").filter(Boolean);
+    const watch = await readWatchlistRow(decodeURIComponent(parts[0] || ""), env);
+    if (!watch || !watchMatchesActor(watch, actor, request, env)) return jsonResponse({ error: "Surveillance non accessible." }, 403);
+    if (parts.length === 1 && request.method === "GET") return jsonResponse(watch);
+    if (parts[1] === "run" && request.method === "POST") {
+      const limited = rateLimitFailure(request, actor, env, "watchlist-run");
+      if (limited) return limited;
+      try { return jsonResponse(await runWatchlist(watch, env, actor)); } catch (error) { return jsonResponse({ error: error instanceof Error ? error.message : "Re-scan indisponible." }, 502); }
+    }
+    if (parts.length === 1 && request.method === "DELETE") {
+      await env.DB.prepare("UPDATE blacktracer_watchlist SET enabled = 0, last_status = 'disabled', updated_at = ? WHERE watch_id = ?").bind(nowIso(), watch.watch_id).run();
+      return jsonResponse({ ok: true, watch_id: watch.watch_id, enabled: false });
+    }
+  }
+  if (pathname === "/api/monitor/run-due" && request.method === "POST") {
+    const schedulerKey = String(env?.BLACKTRACER_SCHEDULER_KEY || "");
+    const supplied = String(request.headers.get("x-blacktracer-scheduler-key") || "");
+    if (!schedulerKey || supplied !== schedulerKey) return jsonResponse({ error: "Scheduler non authentifié." }, 401);
+    return jsonResponse(await runDueWatchlist(env, url.searchParams.get("limit")));
+  }
+  if (pathname === "/api/agent/jobs" && request.method === "GET") {
+    const blocked = accessFailure(request, env, actor);
+    if (blocked) return blocked;
+    if (!(await ensureD1Schema(env))) return jsonResponse({ available: false, rows: [] });
+    const rows = agentTokenMatches(request, env)
+      ? await env.DB.prepare("SELECT agent_job_id, target_host, status, created_at, updated_at, expires_at FROM blacktracer_agent_jobs WHERE expires_at >= ? ORDER BY created_at DESC LIMIT 25").bind(Date.now()).all()
+      : actor.ownerId || actor.clientId ? await env.DB.prepare("SELECT agent_job_id, target_host, status, created_at, updated_at, expires_at FROM blacktracer_agent_jobs WHERE (owner_id = ? OR client_id = ?) AND expires_at >= ? ORDER BY created_at DESC LIMIT 25").bind(actor.ownerId || "", actor.clientId || "", Date.now()).all() : { results: [] };
+    return jsonResponse({ available: true, rows: rows?.results || [] });
+  }
+  if (pathname === "/api/agent/jobs" && request.method === "POST") {
+    const blocked = accessFailure(request, env, actor, { write: true });
+    if (blocked) return blocked;
+    const limited = rateLimitFailure(request, actor, env, "agent-job");
+    if (limited) return limited;
+    let payload;
+    try { payload = await request.json(); } catch { return jsonResponse({ error: "Le corps JSON est invalide." }, 400); }
+    if (payload?.authorized !== true) return jsonResponse({ error: "Confirmez l’autorisation de la cible." }, 422);
+    if (!actor.ownerId && !actor.clientId && !agentTokenMatches(request, env)) return jsonResponse({ error: "Identité de session requise." }, 401);
+    try {
+      if (!(await ensureD1Schema(env))) return jsonResponse({ error: "Le binding D1 est indisponible." }, 503);
+      const targetHost = normalizeAgentHost(payload.target || payload.host, payload.allow_private === true && Boolean(actor.ownerId));
+      const agentJobId = randomId("agent");
+      const now = nowIso();
+      const options = { tcp_all_ports: true, service_banners: payload.service_banners !== false, udp_best_effort: payload.udp_best_effort === true, allow_private: payload.allow_private === true && Boolean(actor.ownerId) };
+      await env.DB.prepare("INSERT INTO blacktracer_agent_jobs (agent_job_id, owner_id, client_id, target_host, options_json, status, result_json, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?, ?, ?)")
+        .bind(agentJobId, actor.ownerId || null, actor.clientId || null, targetHost, JSON.stringify(options), now, now, Date.now() + 24 * 60 * 60 * 1000).run();
+      return jsonResponse({ agent_job_id: agentJobId, target_host: targetHost, status: "queued", options }, 201);
+    } catch (error) {
+      return jsonResponse({ error: error instanceof Error ? error.message : "Job agent invalide." }, 422);
+    }
+  }
+  if (pathname === "/api/agent/jobs/claim" && request.method === "POST") {
+    if (!agentTokenMatches(request, env)) return jsonResponse({ error: "Agent non authentifié." }, 401);
+    if (!(await ensureD1Schema(env))) return jsonResponse({ job: null });
+    const row = await env.DB.prepare("SELECT * FROM blacktracer_agent_jobs WHERE status = 'queued' AND expires_at >= ? ORDER BY created_at ASC LIMIT 1").bind(Date.now()).first();
+    if (!row) return jsonResponse({ job: null });
+    await env.DB.prepare("UPDATE blacktracer_agent_jobs SET status = 'running', updated_at = ? WHERE agent_job_id = ? AND status = 'queued'").bind(nowIso(), row.agent_job_id).run();
+    return jsonResponse({ job: { agent_job_id: row.agent_job_id, target_host: row.target_host, options: JSON.parse(row.options_json || "{}") } });
+  }
+  if (pathname.startsWith("/api/agent/jobs/") && request.method === "GET") {
+    const job = await readAgentJob(decodeURIComponent(pathname.slice("/api/agent/jobs/".length)), env);
+    if (!job || !agentJobMatchesActor(job, actor, request, env)) return jsonResponse({ error: "Job agent non accessible." }, 403);
+    return jsonResponse({ ...job, options: JSON.parse(job.options_json || "{}"), result: job.result_json ? JSON.parse(job.result_json) : null });
+  }
+  if (pathname.startsWith("/api/agent/jobs/") && pathname.endsWith("/result") && request.method === "POST") {
+    if (!agentTokenMatches(request, env)) return jsonResponse({ error: "Agent non authentifié." }, 401);
+    const agentJobId = decodeURIComponent(pathname.slice("/api/agent/jobs/".length, -"/result".length));
+    const job = await readAgentJob(agentJobId, env);
+    if (!job) return jsonResponse({ error: "Job agent introuvable." }, 404);
+    const length = Number(request.headers.get("content-length") || 0);
+    if (length > MAX_AGENT_RESULT_BYTES) return jsonResponse({ error: "Résultat agent trop volumineux." }, 413);
+    let payload;
+    try {
+      const body = await request.text();
+      if (body.length > MAX_AGENT_RESULT_BYTES) return jsonResponse({ error: "Résultat agent trop volumineux." }, 413);
+      payload = JSON.parse(body);
+    } catch { return jsonResponse({ error: "Résultat agent invalide." }, 400); }
+    const result = sanitizeAgentResult(payload);
+    await env.DB.prepare("UPDATE blacktracer_agent_jobs SET status = ?, result_json = ?, updated_at = ? WHERE agent_job_id = ?").bind(result.status === "error" ? "error" : "complete", JSON.stringify(result), nowIso(), agentJobId).run();
+    return jsonResponse({ ok: true, agent_job_id: agentJobId, status: result.status });
   }
   if (pathname.startsWith("/api/technology/jobs/")) {
     const parts = pathname.slice("/api/technology/jobs/".length).split("/").filter(Boolean);

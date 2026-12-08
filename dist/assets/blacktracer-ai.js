@@ -1,6 +1,28 @@
 const nativeFetch = window.fetch.bind(window);
 const state = { report: null, ai: null, config: null, busy: false, open: true, error: "" };
 
+function clientId() {
+  try {
+    const key = "blacktracer-client-id";
+    let value = window.localStorage.getItem(key);
+    if (!value) {
+      value = window.crypto?.randomUUID?.() || `client-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      window.localStorage.setItem(key, value);
+    }
+    return value;
+  } catch {
+    return "anonymous-browser";
+  }
+}
+
+function withClientHeader(init = {}) {
+  const next = { ...init };
+  const headers = new Headers(init.headers || {});
+  headers.set("X-BlackTracer-Client", clientId());
+  next.headers = headers;
+  return next;
+}
+
 const style = document.createElement("style");
 style.id = "blacktracer-ai-style";
 style.textContent = `
@@ -137,7 +159,7 @@ function mount() {
     const isDemo = !reportId || reportId.startsWith("demo") || reportId.startsWith("tech-demo");
     try {
       const request = isDemo ? { demo: true, force: Boolean(state.ai) } : { job_id: state.report.job_id, force: Boolean(state.ai) };
-      const response = await nativeFetch("/api/ai/analyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
+      const response = await nativeFetch("/api/ai/analyze", withClientHeader({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) }));
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || `Erreur IA HTTP ${response.status}`);
       state.ai = payload;
@@ -185,8 +207,15 @@ function render() {
 
 const previousFetch = window.fetch;
 window.fetch = async function blackTracerObservedFetch(input, init) {
-  const response = await previousFetch(input, init);
   const url = typeof input === "string" ? input : input?.url || "";
+  let requestInit = init;
+  try {
+    const parsedUrl = new URL(url, window.location.href);
+    if (parsedUrl.origin === window.location.origin && parsedUrl.pathname.startsWith("/api/")) requestInit = withClientHeader(init || {});
+  } catch {
+    requestInit = init;
+  }
+  const response = await previousFetch(input, requestInit);
   if ((url.includes("/api/technology/jobs") && !url.includes("/cancel") && !url.includes("/export")) || url.endsWith("/api/technology/demo")) {
     response.clone().json().then((payload) => {
       if (payload && (payload.job_id || payload.targets)) {
@@ -201,4 +230,4 @@ window.fetch = async function blackTracerObservedFetch(input, init) {
 };
 
 mount();
-nativeFetch("/api/config").then((response) => response.json()).then((payload) => { state.config = payload; render(); }).catch(() => {});
+nativeFetch("/api/config", withClientHeader()).then((response) => response.json()).then((payload) => { state.config = payload; render(); }).catch(() => {});

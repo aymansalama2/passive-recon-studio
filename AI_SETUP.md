@@ -36,3 +36,36 @@ Un Worker publié ne peut pas joindre `http://localhost:11434` sur l’ordinateu
 - Le modèle doit distinguer observation et hypothèse.
 - Une version visible, un port répondant ou une technologie détectée ne sont jamais présentés comme une vulnérabilité.
 - Le bouton « Réanalyser » permet de reprendre l’analyse après l’ajout d’un fournisseur.
+
+## Sources et persistance
+
+Les connecteurs serveur optionnels suivants restent absents tant que leurs secrets ne sont pas configurés :
+
+```text
+SECURITYTRAILS_API_KEY=
+VIRUSTOTAL_API_KEY=
+SHODAN_API_KEY=
+```
+
+BlackTracer fusionne ces résultats avec Certificate Transparency, DNS-over-HTTPS, Wayback, URLScan, RDAP, OTX, Common Crawl et des sources Passive DNS publiques bornées. Une source indisponible est signalée séparément et ne devient jamais une preuve négative.
+
+Variables opérationnelles disponibles côté Site :
+
+```text
+BLACKTRACER_HISTORY_TTL_DAYS=30
+BLACKTRACER_RATE_LIMIT_PER_MINUTE=8
+BLACKTRACER_REQUIRE_AUTH=1
+BLACKTRACER_WRITE_KEY=<secret optionnel pour les écritures API>
+BLACKTRACER_WEBHOOK_URL=https://webhook.example/blacktracer
+BLACKTRACER_WEBHOOK_SECRET=<secret HMAC>
+BLACKTRACER_SCHEDULER_KEY=<secret pour le job de re-scan dû>
+BLACKTRACER_AGENT_TOKEN=<secret partagé avec l’agent local>
+```
+
+Les valeurs de production doivent être saisies avec le gestionnaire d’environnement Sites et marquées secrètes. Ne pas les mettre dans le dépôt, le bundle JavaScript ou un ticket.
+
+## Surveillance et agent réseau
+
+Le panneau « Centre opérations » permet de créer une règle de surveillance, de relancer une comparaison et de consulter l’historique D1. Les changements produisent une alerte et, si les deux variables webhook sont présentes, un POST signé par `x-blacktracer-signature: sha256=...`.
+
+Le Site ne fait pas de sockets brutes. Le script `agent/blacktracer_agent.py` traite les jobs explicitement autorisés, observe TCP 1-65535 et les bannières spontanées, avec UDP optionnel. Il n’exécute aucun test de vulnérabilité, exploit, brute-force ou authentification. Voir `agent/README.md`.
