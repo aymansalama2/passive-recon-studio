@@ -2,6 +2,7 @@
 .ambient{display:none!important}
 .hero{min-height:190px;padding:24px 0 18px}
 .hero-orbit{display:none!important}
+.hero-chips{display:none!important}
 .main-content{padding-left:32px;padding-right:32px}
 .sidebar{width:224px;flex-basis:224px;padding-top:22px}
 .brand{padding-bottom:24px}
@@ -13,6 +14,13 @@
 .tech-map-panel{margin-bottom:12px;padding:18px 20px 20px}
 .findings-panel,.distribution-panel{min-height:220px;padding:18px 20px}
 .run-status{margin-top:12px;padding:14px 16px}
+#methods .panel-intro{margin:8px 0 12px}
+#methods .source-list{max-height:180px}
+#surface .panel-intro{max-width:720px;margin-top:8px;margin-bottom:12px}
+#evidence .filter-group{gap:5px}
+#evidence .filter-chip{padding:6px 8px}
+#blacktracer-ai-panel{right:18px;bottom:18px}
+#blacktracer-ai-panel.bt-ai-collapsed{width:220px}
 @media(max-width:860px){
   .sidebar{width:196px;flex-basis:196px;padding-left:14px;padding-right:14px}
   .main-content{padding-left:18px;padding-right:18px}

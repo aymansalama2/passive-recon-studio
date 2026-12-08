@@ -15,7 +15,7 @@ try {
     URL.revokeObjectURL(bundle.src);
     const ai = document.createElement("script");
     ai.type = "module";
-    ai.src = "/assets/blacktracer-ai.js?v=24";
+    ai.src = "/assets/blacktracer-ai.js?v=25";
     document.head.appendChild(ai);
   };
   bundle.onerror = () => {

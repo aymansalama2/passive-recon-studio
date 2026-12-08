@@ -1,5 +1,5 @@
 const nativeFetch = window.fetch.bind(window);
-const state = { report: null, ai: null, config: null, busy: false, open: true, error: "" };
+const state = { report: null, ai: null, config: null, busy: false, open: false, error: "" };
 
 function clientId() {
   try {
@@ -127,7 +127,7 @@ function mount() {
   panel.id = "blacktracer-ai-panel";
   const head = node("button", "bt-ai-head");
   head.type = "button";
-  head.setAttribute("aria-expanded", "true");
+  head.setAttribute("aria-expanded", String(state.open));
   head.innerHTML = '<span class="bt-ai-mark">✦</span><span><strong>Analyste IA</strong><small>Preuves BlackTracer · aucune exploitation</small></span><span class="bt-ai-chevron">⌄</span>';
   const body = node("div", "bt-ai-body");
   const status = node("div", "bt-ai-status");
@@ -141,6 +141,8 @@ function mount() {
   body.append(status, action, note, result);
   panel.append(head, body);
   document.body.appendChild(panel);
+  panel.classList.toggle("bt-ai-collapsed", !state.open);
+  body.hidden = !state.open;
 
   head.addEventListener("click", () => {
     state.open = !state.open;
