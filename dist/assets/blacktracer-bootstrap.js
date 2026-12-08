@@ -5,7 +5,9 @@ try {
     if (!response.ok) throw new Error(`Bundle HTTP ${response.status}`);
     return response.text();
   });
-  const fixedSource = source.replaceAll("children:t.performance?", "children:t?.performance?");
+  const fixedSource = source
+    .replaceAll("children:t.performance?", "children:t?.performance?")
+    .replaceAll("t.performance?.", "t?.performance?.");
   const bundle = document.createElement("script");
   bundle.type = "text/javascript";
   bundle.src = URL.createObjectURL(new Blob([fixedSource], { type: "text/javascript" }));
