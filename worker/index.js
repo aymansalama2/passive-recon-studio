@@ -213,7 +213,7 @@ function makeSensors(status, options, counts, error) {
   });
 }
 
-function makeStats(nodes, evidence, security, targetCount) {
+function makeStats(nodes, evidence, security, targetCount, surface = {}) {
   const layers = {};
   for (const node of nodes) layers[node.layer] = (layers[node.layer] || 0) + 1;
   const exactVersions = nodes.filter((node) => node.version_status === "exact").length;
@@ -233,9 +233,10 @@ function makeStats(nodes, evidence, security, targetCount) {
     security_grade: security.grade,
     layers,
     target_maps: targetCount,
-    subdomains_found: 0,
-    related_domains: 0,
-    dns_records: 0,
+    subdomains_found: Array.isArray(surface.subdomains) ? surface.subdomains.length : 0,
+    related_domains: Array.isArray(surface.relatedDomains) ? surface.relatedDomains.length : 0,
+    dns_records: Array.isArray(surface.dnsRecords) ? surface.dnsRecords.length : 0,
+    passive_sources: Array.isArray(surface.passiveSources) ? surface.passiveSources.length : 0,
   };
 }
 
@@ -522,7 +523,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null) {
     const allTargets = report.targets;
     const allNodes = allTargets.flatMap((item) => item.technologies || []);
     const allEvidence = allTargets.flatMap((item) => item.evidence || []);
-    report.stats = makeStats(allNodes, allEvidence, security, allTargets.length);
+    report.stats = makeStats(allNodes, allEvidence, security, allTargets.length, surface);
     for (const sensor of report.sensors) {
       if (sensor.source_id === "subdomains") {
         sensor.count = report.subdomains.length;
