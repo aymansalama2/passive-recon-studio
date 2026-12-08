@@ -1,5 +1,29 @@
+const ACTIVE_METHOD_CATALOG = [
+  { id: "http-get", name: "HTTP GET live probe", category: "HTTP", included: true, risk: "low", description: "Lit la réponse publique, le statut, le type et les en-têtes sans identifiants." },
+  { id: "http-head", name: "HTTP HEAD", category: "HTTP", included: true, risk: "low", description: "Vérifie les métadonnées et en-têtes sans télécharger le corps." },
+  { id: "http-options", name: "HTTP OPTIONS / CORS", category: "HTTP", included: true, risk: "low", description: "Observe Allow et les indications CORS de la ressource racine." },
+  { id: "redirect-chain", name: "Chaîne de redirections", category: "HTTP", included: true, risk: "low", description: "Suit au maximum cinq redirections publiques, sans suivre un autre domaine." },
+  { id: "headers-fingerprint", name: "Fingerprint headers", category: "Fingerprint", included: true, risk: "low", description: "Recoupe Server, X-Powered-By, CDN, cookies et types de contenu." },
+  { id: "same-origin-assets", name: "Assets same-origin", category: "Web", included: true, risk: "low", description: "Analyse un nombre borné de scripts, styles et ressources du même origin." },
+  { id: "linked-entry-points", name: "Points d’entrée liés", category: "Web", included: true, risk: "low", description: "Extrait liens, formulaires et chemins explicitement visibles dans le HTML et les assets." },
+  { id: "standard-endpoints", name: "Endpoints standards", category: "Web", included: true, risk: "low", description: "Vérifie robots, sitemaps, security.txt, manifest, service worker et source maps référencées." },
+  { id: "favicon-fingerprint", name: "Empreinte favicon", category: "Fingerprint", included: true, risk: "low", description: "Télécharge le favicon public et conserve seulement sa taille, son type et son SHA-256." },
+  { id: "tls-posture", name: "Posture TLS", category: "TLS", included: true, risk: "low", description: "Vérifie HTTPS, HSTS et les signaux TLS visibles depuis la réponse publique." },
+  { id: "dns-resolution", name: "Résolution DNS publique", category: "DNS", included: true, risk: "low", description: "Interroge un résolveur DNS-over-HTTPS public pour les types utiles au domaine." },
+  { id: "subdomain-http-map", name: "Cartes HTTP des sous-domaines", category: "Surface", included: true, risk: "medium", description: "GET bornés sur les hôtes publics découverts, uniquement après autorisation active." },
+  { id: "web-port-probe", name: "Ports web courants", category: "Services", included: true, risk: "medium", description: "Teste HTTP(S) sur 80, 443, 8080 et 8443, deux hôtes maximum; ce n’est pas un scan TCP/UDP complet." },
+  { id: "tcp-port-scan", name: "Scan TCP/UDP large", category: "Services", included: false, risk: "high", description: "Non exécuté par le Site public; nécessite un agent réseau dédié et un périmètre explicite." },
+  { id: "dns-zone-transfer", name: "DNS AXFR / transfert de zone", category: "DNS", included: false, risk: "high", description: "Non exécuté automatiquement; nécessite une validation explicite du serveur DNS autorisé." },
+  { id: "subdomain-bruteforce", name: "Brute-force de sous-domaines", category: "Discovery", included: false, risk: "high", description: "Non exécuté; la découverte reste passive ou limitée aux noms explicitement observés." },
+  { id: "content-bruteforce", name: "Dirbusting / fuzzing", category: "Discovery", included: false, risk: "high", description: "Non exécuté; seuls les chemins visibles ou standards sont vérifiés." },
+  { id: "malformed-probes", name: "Requêtes malformées", category: "Fingerprint", included: false, risk: "high", description: "Non exécuté; aucune charge ou erreur artificielle n’est envoyée." },
+  { id: "vulnerability-scan", name: "Scanner de vulnérabilités", category: "Validation", included: false, risk: "high", description: "Hors périmètre de BlackTracer; l’application produit des observations, pas une preuve d’exploitabilité." },
+  { id: "authenticated-probes", name: "Tests authentifiés / métier", category: "Application", included: false, risk: "high", description: "Non exécuté; aucune session, donnée de connexion ou action métier n’est acceptée." },
+];
+
 const STATIC_FILES = __STATIC_FILES__;
-const CONFIG = __CONFIG__;
+const CONFIG_SOURCE = __CONFIG__;
+const CONFIG = { ...CONFIG_SOURCE, active_methods: CONFIG_SOURCE.active_methods || ACTIVE_METHOD_CATALOG };
 const DEMO_REPORT = __DEMO_REPORT__;
 
 const JOBS = new Map();
@@ -8,9 +32,12 @@ const MAX_PASSIVE_SUBDOMAINS = 50;
 const MAX_SECONDARY_MAPS = 2;
 const MAX_ASSETS = 18;
 const MAX_ASSET_BYTES = 350_000;
-const MAX_PUBLIC_ARTIFACTS = 10;
+const MAX_PUBLIC_ARTIFACTS = 8;
 const MAX_ARTIFACT_BYTES = 300_000;
 const MAX_PASSIVE_ARCHIVED_URLS = 50;
+const ACTIVE_WEB_PORTS = [80, 443, 8080, 8443];
+const MAX_REDIRECT_HOPS = 5;
+const MAX_PORT_TARGETS = 2;
 const DNS_RECORD_TYPES = ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA"];
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
@@ -163,7 +190,7 @@ async function fetchLimitedText(sourceUrl, options = {}) {
       signal: controller.signal,
       headers: {
         accept: options.accept || "text/plain,text/html,application/javascript,text/css,application/json;q=0.9,*/*;q=0.1",
-        "user-agent": options.userAgent || "BlackTracer-Technology-Map/2.4 authorized-public-read",
+        "user-agent": options.userAgent || "BlackTracer-Technology-Map/2.5 authorized-public-read",
       },
     });
     const contentLength = Number(response.headers.get("content-length") || 0);
@@ -174,6 +201,211 @@ async function fetchLimitedText(sourceUrl, options = {}) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchLimitedBytes(sourceUrl, options = {}) {
+  const timeoutMs = Number(options.timeoutMs) || 5000;
+  const maxBytes = Number(options.maxBytes) || 300_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(sourceUrl, {
+      method: options.method || "GET",
+      redirect: options.redirect || "follow",
+      signal: controller.signal,
+      headers: {
+        accept: options.accept || "*/*",
+        "user-agent": options.userAgent || "BlackTracer-Technology-Map/2.5 authorized-public-read",
+      },
+    });
+    const contentLength = Number(response.headers.get("content-length") || 0);
+    if (contentLength && contentLength > maxBytes) throw new Error("Réponse publique trop volumineuse");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > maxBytes) throw new Error("Réponse publique trop volumineuse");
+    return { response, bytes };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function requestMetadata(sourceUrl, method, options = {}) {
+  const timeoutMs = Number(options.timeoutMs) || 5000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(sourceUrl, {
+      method,
+      redirect: options.redirect || "manual",
+      signal: controller.signal,
+      headers: {
+        accept: options.accept || "*/*",
+        "user-agent": "BlackTracer-Technology-Map/2.5 authorized-active-check",
+      },
+    });
+    return { response, headers: headersObject(response) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function traceRedirects(startUrl) {
+  const chain = [];
+  const initial = new URL(startUrl);
+  let current = startUrl;
+  let firstHead = null;
+  for (let index = 0; index < MAX_REDIRECT_HOPS; index += 1) {
+    try {
+      const meta = await requestMetadata(current, "HEAD", { timeoutMs: 5000, redirect: "manual" });
+      const status = meta.response.status;
+      const location = meta.headers.location || "";
+      if (!firstHead) firstHead = { status, headers: meta.headers, url: current };
+      const hop = { url: current, status, location: location || null, server: meta.headers.server || "" };
+      if (location) {
+        try {
+          const next = new URL(location, current);
+          hop.next_url = next.toString();
+          hop.external = next.origin !== initial.origin;
+          chain.push(hop);
+          if (hop.external || status < 300 || status >= 400) break;
+          current = next.toString();
+          continue;
+        } catch {
+          hop.location_invalid = true;
+        }
+      }
+      chain.push(hop);
+      break;
+    } catch (error) {
+      chain.push({ url: current, status: null, error: error instanceof Error ? error.message : "HEAD indisponible" });
+      break;
+    }
+  }
+  return { chain, firstHead };
+}
+
+function extractStaticEntryPoints(resourceUrl, textValue) {
+  const points = [];
+  const pattern = /["'`]((?:\/|https?:\/\/)[A-Za-z0-9_./?&=%:#@+~,-]{2,})["'`]/g;
+  let match;
+  while ((match = pattern.exec(textValue || "")) && points.length < 80) {
+    try {
+      const candidate = new URL(match[1], resourceUrl);
+      candidate.hash = "";
+      if (["http:", "https:"].includes(candidate.protocol) && candidate.origin === new URL(resourceUrl).origin) points.push(candidate.toString());
+    } catch {
+      // Ignore non-URL strings.
+    }
+  }
+  return [...new Set(points)];
+}
+
+function extractEntryPoints(pageUrl, html, assets = []) {
+  const page = new URL(pageUrl);
+  const points = [];
+  const seen = new Set();
+  const add = (raw, kind, method = "GET", source = pageUrl) => {
+    try {
+      const candidate = new URL(raw, page);
+      candidate.hash = "";
+      if (!["http:", "https:"].includes(candidate.protocol) || candidate.origin !== page.origin) return;
+      const url = candidate.toString();
+      if (seen.has(url) || points.length >= 120) return;
+      seen.add(url);
+      points.push({ url, path: candidate.pathname, method, kind, source_url: source });
+    } catch {
+      // Ignore malformed, javascript:, mailto: and external references.
+    }
+  };
+  const linkPattern = /<(a|link)\b[^>]*?href\s*=\s*["']([^"']+)/gi;
+  let match;
+  while ((match = linkPattern.exec(html || ""))) add(match[2], match[1].toLowerCase() === "a" ? "link" : "resource");
+  const formPattern = /<form\b[^>]*?(?:action\s*=\s*["']([^"']+)["'])?[^>]*>/gi;
+  while ((match = formPattern.exec(html || ""))) {
+    const tag = match[0];
+    const action = match[1] || "/";
+    const method = (tag.match(/method\s*=\s*["']([^"']+)/i)?.[1] || "GET").toUpperCase();
+    add(action, "form", method);
+  }
+  for (const asset of assets) {
+    for (const url of asset.entry_points || []) add(url, "asset-reference", "GET", asset.url);
+  }
+  return points;
+}
+
+async function sha256Hex(bytes) {
+  if (!globalThis.crypto?.subtle) return "";
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+async function scanFavicon(pageUrl) {
+  const faviconUrl = new URL("/favicon.ico", pageUrl).toString();
+  try {
+    const result = await fetchLimitedBytes(faviconUrl, { timeoutMs: 5000, maxBytes: 256_000, accept: "image/ico,image/png,image/svg+xml,*/*;q=0.1" });
+    return {
+      url: faviconUrl,
+      status: result.response.status,
+      content_type: result.response.headers.get("content-type") || "non exposé",
+      size: result.bytes.byteLength,
+      sha256: result.response.ok ? await sha256Hex(result.bytes) : "",
+    };
+  } catch (error) {
+    return { url: faviconUrl, status: null, content_type: "non lu", size: 0, sha256: "", error: error instanceof Error ? error.message : "Favicon inaccessible" };
+  }
+}
+
+async function runActiveHttpChecks(pageUrl, html, headers, assets, artifacts) {
+  const redirects = await traceRedirects(pageUrl);
+  let optionsProbe = null;
+  try {
+    const result = await requestMetadata(pageUrl, "OPTIONS", { timeoutMs: 5000, redirect: "manual" });
+    optionsProbe = { status: result.response.status, allow: result.headers.allow || "", access_control_allow_origin: result.headers["access-control-allow-origin"] || "", access_control_allow_methods: result.headers["access-control-allow-methods"] || "" };
+  } catch (error) {
+    optionsProbe = { status: null, error: error instanceof Error ? error.message : "OPTIONS indisponible" };
+  }
+  const entryPoints = extractEntryPoints(pageUrl, html, assets);
+  const favicon = await scanFavicon(pageUrl);
+  const successfulArtifacts = (artifacts || []).filter((item) => item.status >= 200 && item.status < 400).length;
+  const results = [
+    { id: "http-get", status: "complete", count: 1, detail: "Réponse GET racine reçue." },
+    { id: "http-head", status: redirects.firstHead ? "complete" : "unavailable", count: redirects.firstHead ? 1 : 0, detail: redirects.firstHead ? "Métadonnées HEAD reçues." : "HEAD indisponible." },
+    { id: "http-options", status: optionsProbe.status != null ? "complete" : "unavailable", count: optionsProbe.status != null ? 1 : 0, detail: optionsProbe.status != null ? "OPTIONS reçu; Allow/CORS enregistrés sans exécuter d’action." : optionsProbe.error },
+    { id: "redirect-chain", status: redirects.chain.length ? "complete" : "unavailable", count: redirects.chain.length, detail: redirects.chain.length + " hop(s) HEAD observé(s)." },
+    { id: "headers-fingerprint", status: "complete", count: Object.keys(headers || {}).length, detail: "En-têtes, cookies et marqueurs CDN recoupés." },
+    { id: "same-origin-assets", status: "complete", count: (assets || []).filter((asset) => asset.analyzed).length, detail: "Ressources same-origin analysées." },
+    { id: "linked-entry-points", status: "complete", count: entryPoints.length, detail: "Chemins explicitement visibles, sans wordlist ni brute-force." },
+    { id: "standard-endpoints", status: "complete", count: successfulArtifacts, detail: successfulArtifacts + " endpoint(s) public(s) accessible(s)." },
+    { id: "favicon-fingerprint", status: favicon.status >= 200 && favicon.status < 400 ? "complete" : "limited", count: favicon.status >= 200 && favicon.status < 400 ? 1 : 0, detail: favicon.status ? "HTTP " + favicon.status + "; empreinte conservée sans contenu." : favicon.error },
+    { id: "tls-posture", status: "complete", count: 1, detail: new URL(pageUrl).protocol === "https:" ? "HTTPS public observé." : "HTTP sans TLS." },
+  ];
+  return { results, redirects: redirects.chain, head: redirects.firstHead, options: optionsProbe, entryPoints, favicon };
+}
+
+function publicProbeHost(host) {
+  const value = String(host || "").toLowerCase();
+  if (!value || value === "localhost" || value.endsWith(".localhost") || value === "127.0.0.1" || value === "::1" || value.startsWith("10.") || value.startsWith("192.168.") || /^172\.(1[6-9]|2\d|3[01])\./.test(value)) return false;
+  return true;
+}
+
+async function scanCommonWebPorts(targets) {
+  const selectedTargets = (targets || []).slice(0, MAX_PORT_TARGETS);
+  const probes = await Promise.all(selectedTargets.flatMap((target) => ACTIVE_WEB_PORTS.map(async (port) => {
+    const base = new URL(target.target_url);
+    const scheme = port === 443 || port === 8443 ? "https:" : "http:";
+    base.protocol = scheme;
+    base.port = String(port);
+    base.pathname = "/";
+    base.search = "";
+    base.hash = "";
+    const url = base.toString();
+    try {
+      const result = await requestMetadata(url, "HEAD", { timeoutMs: 2500, redirect: "manual" });
+      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "open", service: result.headers.server || scheme.slice(0, -1).toUpperCase(), http_status: result.response.status, server: result.headers.server || "", content_type: result.headers["content-type"] || "" };
+    } catch (error) {
+      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "closed_or_filtered", service: "unknown", http_status: null, error: error instanceof Error ? error.message : "Service inaccessible" };
+    }
+  })));
+  return { status: "complete", ports: ACTIVE_WEB_PORTS, targets: selectedTargets.map((target) => target.target_url), probes, open: probes.filter((probe) => probe.state === "open") };
 }
 
 function addDetection(nodes, evidence, targetUrl, item) {
@@ -272,13 +504,13 @@ function mergeDetection(target, addition) {
   return target;
 }
 
-function extractSameOriginResources(pageUrl, html) {
+function extractSameOriginResources(pageUrl, html, maxAssets = MAX_ASSETS) {
   const page = new URL(pageUrl);
   const resources = [];
   const seen = new Set();
   const tagPattern = /<(script|link|img)\b[^>]*>/gi;
   let match;
-  while ((match = tagPattern.exec(html || "")) && resources.length < MAX_ASSETS * 2) {
+  while ((match = tagPattern.exec(html || "")) && resources.length < maxAssets * 2) {
     const tagName = match[1].toLowerCase();
     const tag = match[0];
     const attribute = tagName === "script" || tagName === "img" ? "src" : "href";
@@ -300,7 +532,7 @@ function extractSameOriginResources(pageUrl, html) {
       // Ignore malformed or non-HTTP resource references.
     }
   }
-  return resources.slice(0, MAX_ASSETS);
+  return resources.slice(0, maxAssets);
 }
 
 function headersObject(response) {
@@ -309,8 +541,8 @@ function headersObject(response) {
   return headers;
 }
 
-async function scanSameOriginAssets(pageUrl, html) {
-  const resources = extractSameOriginResources(pageUrl, html);
+async function scanSameOriginAssets(pageUrl, html, maxAssets = MAX_ASSETS) {
+  const resources = extractSameOriginResources(pageUrl, html, maxAssets);
   const aggregate = { nodes: [], evidence: [] };
   const assets = await Promise.all(resources.map(async (resource) => {
     try {
@@ -332,6 +564,7 @@ async function scanSameOriginAssets(pageUrl, html) {
         content_type: contentType || "non exposé",
         size: result.text.length,
         analyzed: Boolean(result.response.ok && textLike),
+        entry_points: textLike ? extractStaticEntryPoints(resource.url, result.text) : [],
         source_map_urls: textLike ? [...result.text.matchAll(/sourceMappingURL=([^\s*]+)|sourceMappingURL\s*:\s*[\"']([^\"']+)/gi)].map((item) => item[1] || item[2]).slice(0, 3) : [],
       };
     } catch (error) {
@@ -343,6 +576,7 @@ async function scanSameOriginAssets(pageUrl, html) {
         content_type: "non lu",
         size: 0,
         analyzed: false,
+        entry_points: [],
         source_map_urls: [],
         error: error instanceof Error ? error.message : "Ressource inaccessible",
       };
@@ -351,7 +585,7 @@ async function scanSameOriginAssets(pageUrl, html) {
   return { assets, detection: aggregate };
 }
 
-function publicArtifactUrls(pageUrl, assets) {
+function publicArtifactUrls(pageUrl, assets, maxArtifacts = MAX_PUBLIC_ARTIFACTS) {
   const page = new URL(pageUrl);
   const paths = ["/robots.txt", "/sitemap.xml", "/sitemap_index.xml", "/.well-known/security.txt", "/manifest.json", "/service-worker.js"];
   const urls = paths.map((pathname) => new URL(pathname, page).toString());
@@ -366,11 +600,11 @@ function publicArtifactUrls(pageUrl, assets) {
       }
     }
   }
-  return [...new Set(urls)].slice(0, MAX_PUBLIC_ARTIFACTS);
+  return [...new Set(urls)].slice(0, maxArtifacts);
 }
 
-async function scanPublicArtifacts(pageUrl, assets) {
-  const urls = publicArtifactUrls(pageUrl, assets);
+async function scanPublicArtifacts(pageUrl, assets, maxArtifacts = MAX_PUBLIC_ARTIFACTS) {
+  const urls = publicArtifactUrls(pageUrl, assets, maxArtifacts);
   const aggregate = { nodes: [], evidence: [] };
   const artifacts = [];
   for (const artifactUrl of urls) {
@@ -508,7 +742,8 @@ function augmentDnsSecurity(security, dnsRecords, rootHost) {
 
 function makeSensors(status, options, counts, error) {
   const now = nowIso();
-  const skip = (id) => (id === "assets" && !options.include_assets) || (id === "subdomains" && !options.include_subdomains) || (id === "dns" && !options.include_dns) || (id === "public-artifacts" && !options.include_public_artifacts);
+  const activeIds = new Set(["http-head", "http-options", "redirects", "entry-points", "favicon", "port-scan"]);
+  const skip = (id) => (id === "assets" && !options.include_assets) || (id === "subdomains" && !options.include_subdomains) || (id === "dns" && !options.include_dns) || (id === "public-artifacts" && !options.include_public_artifacts) || (activeIds.has(id) && !options.active_mode) || (id === "port-scan" && !options.port_scan);
   return (CONFIG.technology_sensors || []).map((sensor) => {
     const isSkipped = skip(sensor.source_id);
     const sensorStatus = isSkipped ? "skipped" : status === "complete" ? "complete" : "error";
@@ -516,7 +751,7 @@ function makeSensors(status, options, counts, error) {
       ...sensor,
       status: sensorStatus,
       count: isSkipped ? 0 : counts[sensor.source_id] || 0,
-      note: isSkipped ? "Option désactivée par l’utilisateur." : sensorStatus === "complete" ? (sensor.source_id === "assets" ? "Ressources same-origin lues avec GET borné." : sensor.source_id === "public-artifacts" ? "Endpoints publics standards vérifiés." : sensor.source_id === "target-maps" ? "Cartes secondaires réalisées après autorisation active." : "Collecte publique terminée.") : error || "Collecte indisponible.",
+      note: isSkipped ? "Option désactivée ou mode passif." : sensorStatus === "complete" ? (sensor.source_id === "assets" ? "Ressources same-origin lues avec GET borné." : sensor.source_id === "public-artifacts" ? "Endpoints publics standards vérifiés." : sensor.source_id === "target-maps" ? "Cartes secondaires réalisées après autorisation active." : sensor.source_id === "port-scan" ? "Ports web courants sondés par HEAD, sans scan TCP/UDP large." : "Collecte publique terminée.") : error || "Collecte indisponible.",
       error: sensorStatus === "error" ? error || "Collecte indisponible." : null,
       started_at: now,
       finished_at: now,
@@ -542,6 +777,12 @@ function makeStats(nodes, evidence, security, targetCount, surface = {}, extra =
     source_maps: Number(extra.sourceMaps) || 0,
     archived_urls: Array.isArray(surface.archivedUrls) ? surface.archivedUrls.length : 0,
     registration_events: Array.isArray(surface.registrationEvents) ? surface.registrationEvents.length : 0,
+    active_requests: Number(extra.activeRequests) || 0,
+    active_entry_points: Number(extra.entryPoints) || 0,
+    redirects: Number(extra.redirects) || 0,
+    favicon: Number(extra.favicon) || 0,
+    port_probes: Number(extra.portProbes) || 0,
+    open_ports: Number(extra.openPorts) || 0,
     alerts: security.findings.length,
     security_findings: security.findings.length,
     security_score: security.score,
@@ -554,6 +795,11 @@ function makeStats(nodes, evidence, security, targetCount, surface = {}, extra =
     passive_sources: Array.isArray(surface.passiveSources) ? surface.passiveSources.length : 0,
     passive_source_results: Array.isArray(surface.sourceResults) ? surface.sourceResults.length : 0,
   };
+}
+
+function activeRequestCount(results = []) {
+  const requestMethods = new Set(["http-get", "http-head", "http-options", "redirect-chain", "favicon-fingerprint", "web-port-probe"]);
+  return results.filter((item) => requestMethods.has(item.id)).reduce((sum, item) => sum + (item.count || 0), 0);
 }
 
 function normalizePassiveHost(value) {
@@ -576,7 +822,7 @@ async function fetchPassiveJson(sourceUrl) {
       signal: controller.signal,
       headers: {
         accept: "application/json,text/plain;q=0.8,*/*;q=0.1",
-        "user-agent": "BlackTracer-Technology-Map/2.4 authorized-passive-surface",
+        "user-agent": "BlackTracer-Technology-Map/2.5 authorized-passive-surface",
       },
     });
     const text = await response.text();
@@ -849,7 +1095,7 @@ async function mapSecondaryTarget(targetUrl) {
     response = await fetch(targetUrl, {
       method: "GET",
       redirect: "follow",
-      headers: { accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", "user-agent": "BlackTracer-Technology-Map/2.4 public-read-only" },
+      headers: { accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", "user-agent": "BlackTracer-Technology-Map/2.5 public-read-only" },
     });
     finalUrl = response.url || targetUrl;
     html = await response.text();
@@ -890,7 +1136,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
       redirect: "follow",
       headers: {
         accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-        "user-agent": "BlackTracer-Technology-Map/2.4 public-read-only",
+        "user-agent": "BlackTracer-Technology-Map/2.5 public-read-only",
       },
     });
     finalUrl = response.url || targetUrl;
@@ -903,16 +1149,28 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
   const httpStatus = response ? response.status : null;
   const status = response && response.ok ? "complete" : "error";
   if (response && !response.ok) error = "HTTP " + response.status;
+  const activeMode = options.active_mode === true && options.authorized === true;
+  const portScanEnabled = activeMode && options.port_scan === true && publicProbeHost(safeHost(finalUrl));
+  const assetLimit = portScanEnabled ? 10 : MAX_ASSETS;
+  const artifactLimit = portScanEnabled ? 5 : MAX_PUBLIC_ARTIFACTS;
   const detection = response ? detectTechnologies(finalUrl, html, headers) : { nodes: [], evidence: [] };
-  const assetScan = response?.ok && options.include_assets ? await scanSameOriginAssets(finalUrl, html) : { assets: [], detection: { nodes: [], evidence: [] } };
+  const assetScan = response?.ok && options.include_assets ? await scanSameOriginAssets(finalUrl, html, assetLimit) : { assets: [], detection: { nodes: [], evidence: [] } };
   mergeDetection(detection, assetScan.detection);
-  const artifactScan = response?.ok && options.include_public_artifacts ? await scanPublicArtifacts(finalUrl, assetScan.assets) : {
+  const artifactScan = response?.ok && options.include_public_artifacts ? await scanPublicArtifacts(finalUrl, assetScan.assets, artifactLimit) : {
     artifacts: [],
     detection: { nodes: [], evidence: [] },
     recovery: { status: "disabled", stack_masked: false, artifacts_checked: 0, signals_recovered: 0, source_maps: 0, confidence: "—", method: "Option désactivée.", note: "Option désactivée par l’utilisateur.", artifacts: [] },
   };
   mergeDetection(detection, artifactScan.detection);
   const security = buildSecurity(finalUrl, headers, httpStatus || 0, artifactScan.recovery.artifacts);
+  const activeChecks = activeMode && response?.ok ? await runActiveHttpChecks(finalUrl, html, headers, assetScan.assets, artifactScan.recovery.artifacts) : {
+    results: [],
+    redirects: [],
+    head: null,
+    options: null,
+    entryPoints: [],
+    favicon: { status: null, url: "", size: 0, sha256: "" },
+  };
   const targetFindings = [];
   if (status === "complete") targetFindings.push({ level: "info", title: "Carte racine construite", detail: detection.nodes.length + " signal(s) technologique(s) observé(s) depuis la réponse publique." });
   else targetFindings.push({ level: "warning", title: "Lecture de la cible interrompue", detail: error || "La cible n’a pas répondu avec un statut exploitable." });
@@ -930,27 +1188,33 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
     security,
     recovery,
     assets: assetScan.assets,
+    active_checks: activeChecks.results,
+    redirect_chain: activeChecks.redirects,
+    entry_points: activeChecks.entryPoints,
+    favicon: activeChecks.favicon,
   };
   const jobId = forcedJobId || "tech-" + encodeJobToken({ url: finalUrl, options });
-  const activeMode = options.active_mode === true && options.authorized === true;
   const report = {
     job_id: jobId,
     target_url: finalUrl,
     target_host: safeHost(finalUrl),
     created_at: createdAt,
     completed_at: nowIso(),
-    mode: activeMode ? "Actif autorisé · URL + ressources same-origin + sous-domaines confirmés" : "Passif · URL publique + ressources same-origin",
+    mode: activeMode ? (portScanEnabled ? "Actif autorisé · HTTP/TLS + ports web bornés + surface confirmée" : "Actif autorisé · URL + ressources same-origin + sous-domaines confirmés") : "Passif · URL publique + ressources same-origin",
     active_mode: activeMode,
-    authorization: activeMode ? "Périmètre auto-déclaré par l’utilisateur; GET publics bornés, sans identifiants, exploitation ni scan de ports." : "Aucun contrôle actif de sous-domaine; surface passive uniquement.",
+    authorization: activeMode ? (portScanEnabled ? "Périmètre auto-déclaré par l’utilisateur; HEAD/OPTIONS/GET publics bornés et ports web courants uniquement, sans identifiants, exploitation ni scan TCP/UDP large." : "Périmètre auto-déclaré par l’utilisateur; GET/HEAD/OPTIONS publics bornés, sans identifiants ni exploitation.") : "Aucun contrôle actif de sous-domaine; surface passive uniquement.",
+    method_catalog: ACTIVE_METHOD_CATALOG,
+    active_methods: activeChecks.results,
+    port_scan: { enabled: portScanEnabled, scope: portScanEnabled ? "2 hôtes maximum · 80/443/8080/8443" : "désactivé", probes: [], open: [] },
     persistence: { memory: true, cache: "best-effort", durable_store: "D1 si le binding est disponible" },
     status,
     progress: 100,
-    sensors: makeSensors(status, options, { page: 1, markup: detection.evidence.length, assets: assetScan.assets.filter((asset) => asset.analyzed).length, signatures: detection.nodes.length, map: 1, subdomains: 0, dns: 0, "target-maps": 1, "public-artifacts": recovery.artifacts_checked }, error),
+    sensors: makeSensors(status, options, { page: 1, markup: detection.evidence.length, assets: assetScan.assets.filter((asset) => asset.analyzed).length, signatures: detection.nodes.length, map: 1, subdomains: 0, dns: 0, "target-maps": 1, "public-artifacts": recovery.artifacts_checked, "http-head": activeChecks.head ? 1 : 0, "http-options": activeChecks.options?.status != null ? 1 : 0, redirects: activeChecks.redirects.length, "entry-points": activeChecks.entryPoints.length, favicon: activeChecks.favicon.status >= 200 && activeChecks.favicon.status < 400 ? 1 : 0, "port-scan": 0 }, error),
     technologies: detection.nodes,
     evidence: detection.evidence,
     findings: targetFindings,
     warnings,
-    stats: makeStats(detection.nodes, detection.evidence, security, 1, {}, { assets: assetScan.assets.filter((asset) => asset.analyzed).length, artifactsChecked: recovery.artifacts_checked, sourceMaps: recovery.source_maps }),
+    stats: makeStats(detection.nodes, detection.evidence, security, 1, {}, { assets: assetScan.assets.filter((asset) => asset.analyzed).length, artifactsChecked: recovery.artifacts_checked, sourceMaps: recovery.source_maps, activeRequests: activeRequestCount(activeChecks.results), entryPoints: activeChecks.entryPoints.length, redirects: activeChecks.redirects.length, favicon: activeChecks.favicon.status >= 200 && activeChecks.favicon.status < 400 ? 1 : 0 }),
     targets: [target],
     subdomains: [],
     related_domains: [],
@@ -971,18 +1235,24 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
     report.registration_events = surface.registrationEvents;
     report.warnings.push(...surface.warnings);
     augmentDnsSecurity(security, surface.dnsRecords, safeHost(finalUrl));
+    const mapLimit = portScanEnabled ? 1 : MAX_SECONDARY_MAPS;
     if (surface.subdomains.length && activeMode) {
       const scheme = new URL(finalUrl).protocol || "https:";
-      const mappedHosts = surface.subdomains.slice(0, MAX_SECONDARY_MAPS);
+      const mappedHosts = surface.subdomains.slice(0, mapLimit);
       const secondaryMaps = await Promise.all(mappedHosts.map((host) => mapSecondaryTarget(scheme + "//" + host + "/")));
       report.targets.push(...secondaryMaps);
-      if (surface.subdomains.length > mappedHosts.length) report.warnings.push("La cartographie active des sous-domaines est limitée à " + MAX_SECONDARY_MAPS + " URL(s) par passe; la liste passive complète reste visible.");
+      if (surface.subdomains.length > mappedHosts.length) report.warnings.push("La cartographie active des sous-domaines est limitée à " + mapLimit + " URL(s) par passe; la liste passive complète reste visible.");
       report.findings.push({ level: "info", title: "Sous-domaines passifs cartographiés", detail: surface.subdomains.length + " nom(s) ont été observés via Certificate Transparency; " + secondaryMaps.length + " URL(s) ont reçu la même carte technologique.", });
     } else if (surface.subdomains.length) {
       report.findings.push({ level: "info", title: "Sous-domaines passifs découverts", detail: surface.subdomains.length + " nom(s) sont visibles passivement; aucune requête active vers ces hôtes n’a été effectuée.", });
     }
     if (surface.relatedDomains.length) report.findings.push({ level: "info", title: "Relations publiques observées", detail: surface.relatedDomains.length + " nom(s) sont associés par certificat ou CNAME; cela ne prouve ni une propriété commune ni un serveur exclusif." });
     if (surface.dnsRecords.length) report.findings.push({ level: "info", title: "DNS public ajouté à la surface", detail: surface.dnsRecords.length + " enregistrement(s) DNS ont été collectés via DNS-over-HTTPS." });
+    const portScan = portScanEnabled ? await scanCommonWebPorts(report.targets) : { status: "disabled", ports: ACTIVE_WEB_PORTS, targets: [], probes: [], open: [] };
+    report.port_scan = { enabled: portScanEnabled, scope: portScanEnabled ? "2 hôtes maximum · 80/443/8080/8443" : "désactivé", probes: portScan.probes, open: portScan.open };
+    report.targets[0].port_scan = portScan;
+    report.active_methods = [...activeChecks.results, { id: "web-port-probe", status: portScanEnabled ? "complete" : "disabled", count: portScan.probes.length, detail: portScanEnabled ? portScan.open.length + " service(s) HTTP(S) répondent sur les ports courants." : "Case de port scan non activée." }];
+    if (portScan.open.length) report.findings.push({ level: "info", title: "Services web répondant sur des ports courants", detail: portScan.open.length + " réponse(s) HTTP(S) observée(s); un port ouvert n’est pas une vulnérabilité en soi." });
     const allTargets = report.targets;
     const allNodes = allTargets.flatMap((item) => item.technologies || []);
     const allEvidence = allTargets.flatMap((item) => item.evidence || []);
@@ -990,6 +1260,12 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
       assets: allTargets.reduce((sum, item) => sum + (item.assets || []).filter((asset) => asset.analyzed).length, 0),
       artifactsChecked: allTargets.reduce((sum, item) => sum + (item.recovery?.artifacts_checked || 0), 0),
       sourceMaps: allTargets.reduce((sum, item) => sum + (item.recovery?.source_maps || 0), 0),
+      activeRequests: activeRequestCount(report.active_methods),
+      entryPoints: activeChecks.entryPoints.length,
+      redirects: activeChecks.redirects.length,
+      favicon: activeChecks.favicon.status >= 200 && activeChecks.favicon.status < 400 ? 1 : 0,
+      portProbes: portScan.probes.length,
+      openPorts: portScan.open.length,
     });
     for (const sensor of report.sensors) {
       if (sensor.source_id === "assets") {
@@ -1014,6 +1290,20 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
         sensor.count = recovery.artifacts_checked;
         sensor.note = recovery.note;
       }
+      if (sensor.source_id === "http-head") sensor.count = activeChecks.head ? 1 : 0;
+      if (sensor.source_id === "http-options") sensor.count = activeChecks.options?.status != null ? 1 : 0;
+      if (sensor.source_id === "redirects") sensor.count = activeChecks.redirects.length;
+      if (sensor.source_id === "entry-points") sensor.count = activeChecks.entryPoints.length;
+      if (sensor.source_id === "favicon") sensor.count = activeChecks.favicon.status >= 200 && activeChecks.favicon.status < 400 ? 1 : 0;
+      if (sensor.source_id === "port-scan") {
+        sensor.count = portScan.open.length;
+        sensor.note = portScanEnabled ? portScan.open.length + " service(s) HTTP(S) répondant(s) sur les ports web courants." : "Option désactivée; aucun port sondé.";
+      }
+      if (sensor.source_id === "http-head") sensor.note = sensor.count + " réponse(s) HEAD sans corps téléchargé.";
+      if (sensor.source_id === "http-options") sensor.note = sensor.count + " réponse(s) OPTIONS; Allow/CORS observés.";
+      if (sensor.source_id === "redirects") sensor.note = sensor.count + " hop(s) de redirection vérifié(s).";
+      if (sensor.source_id === "entry-points") sensor.note = sensor.count + " point(s) explicitement visible(s), sans wordlist.";
+      if (sensor.source_id === "favicon") sensor.note = sensor.count ? "Empreinte favicon calculée sans conserver le fichier." : "Favicon non accessible.";
     }
   }
   JOBS.set(jobId, report);
@@ -1045,6 +1335,8 @@ function exportCsv(report) {
   for (const relation of report.related_domains || []) rows.push(["relation", report.target_url, relation.host, "", relation.relation, relation.source, relation.detail]);
   for (const source of report.source_results || []) rows.push(["passive-source", report.target_url, source.id, source.status, "source", source.source_url, source.note]);
   for (const event of report.registration_events || []) rows.push(["rdap-event", report.target_url, event.action, event.date, "registration", event.source, "public metadata"]);
+  for (const probe of report.port_scan?.probes || []) rows.push(["port-service", probe.target_url, probe.host, probe.port + "/" + probe.scheme, "service", probe.service || "unknown", probe.state + (probe.http_status ? " · HTTP " + probe.http_status : "")]);
+  for (const method of report.active_methods || []) rows.push(["active-method", report.target_url, method.id, method.status, "recon", "BlackTracer", method.detail]);
   for (const target of report.targets || []) for (const finding of target.security?.findings || []) rows.push(["security", target.target_url, finding.title, finding.severity, finding.level, finding.method, finding.detail]);
   return rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
 }
@@ -1062,6 +1354,7 @@ async function handleApi(request, url, env) {
       return jsonResponse(await analyzeTarget(payload.url, {
         authorized: payload.authorized === true,
         active_mode: payload.active_mode !== false && payload.authorized === true,
+        port_scan: payload.port_scan === true && payload.active_mode !== false && payload.authorized === true,
         include_assets: payload.include_assets !== false,
         include_subdomains: payload.include_subdomains !== false,
         include_dns: payload.include_dns !== false,
