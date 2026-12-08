@@ -1018,12 +1018,14 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
   }
   JOBS.set(jobId, report);
   const cached = await cacheReport(report);
-  const durable = await saveD1Report(report, env);
+  const d1Expected = Boolean(env?.DB?.prepare);
   report.persistence = {
     memory: true,
     cache: cached ? "edge" : "best-effort",
-    durable_store: durable ? "D1" : "Binding D1 absent ou indisponible; repli par jeton",
+    durable_store: d1Expected ? "D1" : "Binding D1 absent ou indisponible; repli par jeton",
   };
+  const durable = await saveD1Report(report, env);
+  if (d1Expected && !durable) report.persistence.durable_store = "Binding D1 indisponible; repli par jeton";
   await cacheReport(report);
   return report;
 }
