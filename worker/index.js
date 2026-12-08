@@ -260,7 +260,7 @@ async function fetchPassiveJson(sourceUrl) {
       signal: controller.signal,
       headers: {
         accept: "application/json,text/plain;q=0.8,*/*;q=0.1",
-        "user-agent": "Vigilis-Technology-Map/2.3 authorized-passive-surface",
+        "user-agent": "BlackTracer-Technology-Map/2.3 authorized-passive-surface",
       },
     });
     const text = await response.text();
@@ -406,7 +406,7 @@ async function mapSecondaryTarget(targetUrl) {
     response = await fetch(targetUrl, {
       method: "GET",
       redirect: "follow",
-      headers: { accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", "user-agent": "Vigilis-Technology-Map/2.3 public-read-only" },
+      headers: { accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", "user-agent": "BlackTracer-Technology-Map/2.3 public-read-only" },
     });
     finalUrl = response.url || targetUrl;
     html = await response.text();
@@ -447,7 +447,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null) {
       redirect: "follow",
       headers: {
         accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-        "user-agent": "Vigilis-Technology-Map/2.3 public-read-only",
+        "user-agent": "BlackTracer-Technology-Map/2.3 public-read-only",
       },
     });
     finalUrl = response.url || targetUrl;

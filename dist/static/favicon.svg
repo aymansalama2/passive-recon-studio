@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title>BlackTracer</title>
+  <rect width="64" height="64" rx="16" fill="#08151e"/>
+  <path d="M17 17h17c8 0 13 4 13 10 0 4-2 7-6 9 4 2 7 5 7 10 0 7-6 11-15 11H17V17Zm10 8v13h6c3 0 5-2 5-6s-2-7-6-7h-5Zm0 21v13h7c4 0 6-2 6-6s-2-7-7-7h-6Z" fill="#25b9d1"/>
+  <path d="M12 48 47 13" stroke="#73a8ee" stroke-width="4" stroke-linecap="round" opacity=".85"/>
+</svg>
