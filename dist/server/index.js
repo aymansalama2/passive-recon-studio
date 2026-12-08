@@ -1164,12 +1164,16 @@ function configForEnv(env, actor = null) {
     { id: "robtex-passive-dns", name: "Robtex", method: "Passive DNS JSON", description: "Source passive publique bornée.", optional: true, requires_key: null },
     { id: "subdomain-center", name: "Subdomain Center", method: "Passive DNS JSON", description: "Source passive publique bornée.", optional: true, requires_key: null },
     { id: "securitytrails-dns-history", name: "SecurityTrails DNS history", method: "Historical DNS API", description: "Historique DNS A/AAAA opt-in pour maîtriser le quota API.", optional: true, requires_key: "SECURITYTRAILS_API_KEY", enabled_by: "BLACKTRACER_SECURITYTRAILS_HISTORY" },
+    { id: "subevil-anubis", name: "SubEvil · Anubis", method: "Passive subdomain API", description: "Connecteur passif inspiré de SubEvil, désactivé sans opt-in serveur.", optional: true, requires_key: null, enabled_by: "BLACKTRACER_SUBEVIL_PASSIVE" },
+    { id: "subevil-bufferover", name: "SubEvil · BufferOver DNS", method: "Passive DNS API", description: "Observations DNS publiques inspirées du module BufferOver de SubEvil.", optional: true, requires_key: null, enabled_by: "BLACKTRACER_SUBEVIL_PASSIVE" },
+    { id: "subevil-tls-bufferover", name: "SubEvil · TLS BufferOver", method: "Passive TLS/DNS API", description: "Observations TLS/DNS publiques inspirées du module TLS BufferOver de SubEvil.", optional: true, requires_key: null, enabled_by: "BLACKTRACER_SUBEVIL_PASSIVE" },
+    { id: "subevil-threatminer", name: "SubEvil · ThreatMiner", method: "Passive domain API", description: "Relations de domaine publiques inspirées du module ThreatMiner de SubEvil.", optional: true, requires_key: null, enabled_by: "BLACKTRACER_SUBEVIL_PASSIVE" },
   ];
   return {
     ...CONFIG,
     sources: [...(CONFIG.sources || []), ...advancedPassiveSources].map((source) => ({
       ...source,
-      configured: source.requires_key ? Boolean(env?.[source.requires_key]) && (!source.enabled_by || env?.[source.enabled_by] === "1") : true,
+      configured: (source.requires_key ? Boolean(env?.[source.requires_key]) : true) && (!source.enabled_by || env?.[source.enabled_by] === "1"),
     })),
     ai: {
       configured: ai.enabled,
@@ -1824,6 +1828,66 @@ async function discoverPassiveSurface(rootHost, options, env = null) {
         return { count: historical.length, note: historical.length + " enregistrement(s) DNS historique(s) retourné(s) par SecurityTrails", archivedUrls: [], hosts: [], registrationEvents: [], historicalDns: historical };
       },
     })) : [];
+    const subEvilPassiveEnabled = env?.BLACKTRACER_SUBEVIL_PASSIVE === "1";
+    const subEvilDefinitions = subEvilPassiveEnabled ? [
+      {
+        id: "subevil-anubis",
+        name: "SubEvil · Anubis",
+        method: "Passive subdomain API",
+        description: "Noms de sous-domaines déjà publiés par Anubis; aucune requête n’est envoyée aux hôtes retournés.",
+        url: "https://jldc.me/anubis/subdomains/" + encodeURIComponent(rootHost),
+        parse: (payload) => {
+          const values = Array.isArray(payload) ? payload : Array.isArray(payload?.subdomains) ? payload.subdomains : Array.isArray(payload?.data) ? payload.data : [];
+          const hosts = [...new Set(values.map((item) => typeof item === "string" ? item : item?.domain || item?.hostname || item?.name).map(toScopedHost).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) retourné(s) par Anubis", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+      {
+        id: "subevil-bufferover",
+        name: "SubEvil · BufferOver DNS",
+        method: "Passive DNS API",
+        description: "Réponses DNS publiques déjà indexées par BufferOver; aucune résolution active des noms n’est réalisée.",
+        url: "https://dns.bufferover.run/dns?q=." + encodeURIComponent(rootHost),
+        parse: (payload) => {
+          const lines = [...(Array.isArray(payload?.FDNS_A) ? payload.FDNS_A : []), ...(Array.isArray(payload?.fdns_a) ? payload.fdns_a : [])];
+          const candidates = lines.flatMap((line) => {
+            const parts = String(line || "").split(",");
+            return parts.length > 1 ? parts.slice(1) : parts;
+          });
+          const hosts = [...new Set(candidates.map(toScopedHost).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) retourné(s) par BufferOver", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+      {
+        id: "subevil-tls-bufferover",
+        name: "SubEvil · TLS BufferOver",
+        method: "Passive TLS/DNS API",
+        description: "Noms observés dans les données TLS/DNS publiques de BufferOver; aucun probe vers la cible.",
+        url: "https://tls.bufferover.run/dns?q=." + encodeURIComponent(rootHost),
+        parse: (payload) => {
+          const lines = Array.isArray(payload?.Results) ? payload.Results : Array.isArray(payload?.results) ? payload.results : [];
+          const candidates = lines.flatMap((line) => {
+            const parts = String(line || "").split(",");
+            return parts.length > 2 ? [parts[2]] : parts;
+          });
+          const hosts = [...new Set(candidates.map(toScopedHost).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) retourné(s) par TLS BufferOver", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+      {
+        id: "subevil-threatminer",
+        name: "SubEvil · ThreatMiner",
+        method: "Passive domain API",
+        description: "Relations de domaine publiques retournées par ThreatMiner; elles restent des observations historiques.",
+        url: "https://api.threatminer.org/v2/domain.php?q=" + encodeURIComponent(rootHost) + "&rt=5",
+        parse: (payload) => {
+          const values = Array.isArray(payload?.results) ? payload.results : Array.isArray(payload?.data) ? payload.data : [];
+          const candidates = values.flatMap((item) => typeof item === "string" ? [item] : [item?.domain, item?.hostname, item?.host, item?.name, item?.value]);
+          const hosts = [...new Set(candidates.map(toScopedHost).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) retourné(s) par ThreatMiner", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+    ] : [];
     const escapedRootHost = rootHost.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const advancedDefinitions = [
       {
@@ -1884,6 +1948,7 @@ async function discoverPassiveSurface(rootHost, options, env = null) {
       ...sourceDefinitions.map((definition) => collectPassiveSource(definition)),
       ...optionalDefinitions.map((definition) => env?.[definition.requiredEnv] ? collectPassiveSource(definition) : unconfiguredPassiveSource(definition)),
       ...securityTrailsHistoryDefinitions.map((definition) => collectPassiveSource(definition)),
+      ...subEvilDefinitions.map((definition) => collectPassiveSource(definition)),
       ...advancedDefinitions.map((definition) => definition.parseText ? collectPassiveTextSource(definition) : collectPassiveSource(definition)),
       collectCommonCrawlSource(rootHost),
     ]);
