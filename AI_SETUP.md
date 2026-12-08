@@ -45,6 +45,8 @@ Les connecteurs serveur optionnels suivants restent absents tant que leurs secre
 SECURITYTRAILS_API_KEY=
 VIRUSTOTAL_API_KEY=
 SHODAN_API_KEY=
+BLACKTRACER_SECURITYTRAILS_HISTORY=1
+SECURITYTRAILS_HISTORY_TYPES=a,aaaa
 ```
 
 BlackTracer fusionne ces résultats avec Certificate Transparency, DNS-over-HTTPS, Wayback, URLScan, RDAP, OTX, Common Crawl et des sources Passive DNS publiques bornées. Une source indisponible est signalée séparément et ne devient jamais une preuve négative.
@@ -63,6 +65,8 @@ BLACKTRACER_AGENT_TOKEN=<secret partagé avec l’agent local>
 ```
 
 Les valeurs de production doivent être saisies avec le gestionnaire d’environnement Sites et marquées secrètes. Ne pas les mettre dans le dépôt, le bundle JavaScript ou un ticket.
+
+`BLACKTRACER_SECURITYTRAILS_HISTORY=1` active les routes historiques A/AAAA inspirées des fonctions `st_dns_history`. Cette option ajoute jusqu’à trois requêtes historiques par passe selon `SECURITYTRAILS_HISTORY_TYPES`; elle reste désactivée par défaut pour éviter de consommer le quota API sans décision explicite.
 
 ## Surveillance et agent réseau
 

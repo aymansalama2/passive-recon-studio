@@ -284,6 +284,7 @@ function reportFingerprint(report) {
     targets,
     subdomains: [...(report?.subdomains || [])].sort(),
     dns: (report?.dns_records || []).map((item) => `${item.host}|${item.type}|${item.value}`).sort(),
+    historical_dns: (report?.historical_dns || []).map((item) => `${item.host}|${item.type}|${item.value}|${item.first_seen || ""}|${item.last_seen || ""}`).sort(),
     ports: (report?.port_scan?.open || []).map((item) => `${item.host}|${item.port}|${item.scheme}|${item.service || ""}`).sort(),
   });
 }
@@ -297,6 +298,7 @@ function setDiff(left = [], right = []) {
 function compareReports(previous, current) {
   const tech = (report) => (report?.targets || []).flatMap((target) => (target.technologies || []).map((item) => `${item.name}|${item.version || ""}`));
   const dns = (report) => (report?.dns_records || []).map((item) => `${item.host}|${item.type}|${item.value}`);
+  const historicalDns = (report) => (report?.historical_dns || []).map((item) => `${item.host}|${item.type}|${item.value}|${item.first_seen || ""}|${item.last_seen || ""}`);
   const ports = (report) => (report?.port_scan?.open || []).map((item) => `${item.host}|${item.port}|${item.scheme}|${item.service || ""}`);
   const previousScore = previous?.targets?.[0]?.security?.score ?? null;
   const currentScore = current?.targets?.[0]?.security?.score ?? null;
@@ -305,6 +307,7 @@ function compareReports(previous, current) {
     technologies: setDiff(tech(previous), tech(current)),
     subdomains: setDiff(previous?.subdomains || [], current?.subdomains || []),
     dns: setDiff(dns(previous), dns(current)),
+    historical_dns: setDiff(historicalDns(previous), historicalDns(current)),
     ports: setDiff(ports(previous), ports(current)),
     security_score_delta: previousScore == null || currentScore == null ? null : currentScore - previousScore,
   };
@@ -1136,6 +1139,7 @@ function makeStats(nodes, evidence, security, targetCount, surface = {}, extra =
     subdomains_found: Array.isArray(surface.subdomains) ? surface.subdomains.length : 0,
     related_domains: Array.isArray(surface.relatedDomains) ? surface.relatedDomains.length : 0,
     dns_records: Array.isArray(surface.dnsRecords) ? surface.dnsRecords.length : 0,
+    historical_dns_records: Array.isArray(surface.historicalDns) ? surface.historicalDns.length : 0,
     passive_sources: Array.isArray(surface.passiveSources) ? surface.passiveSources.length : 0,
     passive_source_results: Array.isArray(surface.sourceResults) ? surface.sourceResults.length : 0,
     performance_ms: Number(extra.performanceMs) || 0,
@@ -1159,12 +1163,13 @@ function configForEnv(env, actor = null) {
     { id: "rapiddns-subdomains", name: "RapidDNS", method: "Passive DNS HTML", description: "Source passive publique bornée.", optional: true, requires_key: null },
     { id: "robtex-passive-dns", name: "Robtex", method: "Passive DNS JSON", description: "Source passive publique bornée.", optional: true, requires_key: null },
     { id: "subdomain-center", name: "Subdomain Center", method: "Passive DNS JSON", description: "Source passive publique bornée.", optional: true, requires_key: null },
+    { id: "securitytrails-dns-history", name: "SecurityTrails DNS history", method: "Historical DNS API", description: "Historique DNS A/AAAA opt-in pour maîtriser le quota API.", optional: true, requires_key: "SECURITYTRAILS_API_KEY", enabled_by: "BLACKTRACER_SECURITYTRAILS_HISTORY" },
   ];
   return {
     ...CONFIG,
     sources: [...(CONFIG.sources || []), ...advancedPassiveSources].map((source) => ({
       ...source,
-      configured: source.requires_key ? Boolean(env?.[source.requires_key]) : true,
+      configured: source.requires_key ? Boolean(env?.[source.requires_key]) && (!source.enabled_by || env?.[source.enabled_by] === "1") : true,
     })),
     ai: {
       configured: ai.enabled,
@@ -1264,6 +1269,7 @@ function compactReportForAi(report) {
     subdomains: (report?.subdomains || []).slice(0, 50),
     related_domains: (report?.related_domains || []).slice(0, 50),
     dns_records: (report?.dns_records || []).slice(0, 80),
+    historical_dns: (report?.historical_dns || []).slice(0, 80),
     source_results: (report?.source_results || []).slice(0, 40).map((source) => ({
       id: source.id,
       status: source.status,
@@ -1562,7 +1568,7 @@ async function collectPassiveSource(definition) {
     return {
       descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url, optional: Boolean(definition.optional || definition.requiredEnv), requires_key: definition.requiredEnv || null, configured: true },
       result: { id: definition.id, status: "unavailable", count: 0, note: error instanceof Error ? error.message : "Source inaccessible.", source_url: definition.url, duration_ms: roundMs(perfClock() - startedMs), configured: true },
-      parsed: { count: 0, note: "Source inaccessible.", archivedUrls: [], hosts: [], registrationEvents: [] },
+      parsed: { count: 0, note: "Source inaccessible.", archivedUrls: [], hosts: [], registrationEvents: [], historicalDns: [] },
     };
   }
 }
@@ -1582,7 +1588,7 @@ async function collectPassiveTextSource(definition) {
     return {
       descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url, optional: Boolean(definition.optional), requires_key: null, configured: true },
       result: { id: definition.id, status: "unavailable", count: 0, note: error instanceof Error ? error.message : "Source inaccessible.", source_url: definition.url, duration_ms: roundMs(perfClock() - startedMs), configured: true },
-      parsed: { count: 0, note: "Source inaccessible.", archivedUrls: [], hosts: [], registrationEvents: [] },
+      parsed: { count: 0, note: "Source inaccessible.", archivedUrls: [], hosts: [], registrationEvents: [], historicalDns: [] },
     };
   }
 }
@@ -1591,7 +1597,7 @@ function unconfiguredPassiveSource(definition) {
   return {
     descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url, optional: true, requires_key: definition.requiredEnv, configured: false },
     result: { id: definition.id, status: "not_configured", count: 0, note: "Connecteur optionnel non configuré; ajoutez " + definition.requiredEnv + " côté serveur pour l’activer.", source_url: definition.url, duration_ms: 0, configured: false },
-    parsed: { count: 0, note: "Connecteur non configuré.", archivedUrls: [], hosts: [], registrationEvents: [] },
+    parsed: { count: 0, note: "Connecteur non configuré.", archivedUrls: [], hosts: [], registrationEvents: [], historicalDns: [] },
   };
 }
 
@@ -1622,6 +1628,7 @@ async function discoverPassiveSurface(rootHost, options, env = null) {
   const startedMs = perfClock();
   const subdomains = [];
   const dnsRecords = [];
+  const historicalDns = [];
   const relatedDomains = [];
   const passiveSources = [];
   const sourceResults = [];
@@ -1792,6 +1799,31 @@ async function discoverPassiveSurface(rootHost, options, env = null) {
         },
       },
     ];
+    const securityTrailsHistoryEnabled = Boolean(env?.SECURITYTRAILS_API_KEY && env?.BLACKTRACER_SECURITYTRAILS_HISTORY === "1");
+    const historyTypes = [...new Set(String(env?.SECURITYTRAILS_HISTORY_TYPES || "a,aaaa").toLowerCase().split(",").map((item) => item.trim()).filter((item) => ["a", "aaaa", "mx", "ns", "txt", "soa"].includes(item)))].slice(0, 3);
+    const securityTrailsHistoryDefinitions = securityTrailsHistoryEnabled ? historyTypes.map((recordType) => ({
+      id: "securitytrails-history-" + recordType,
+      name: "SecurityTrails DNS history " + recordType.toUpperCase(),
+      method: "Historical DNS API",
+      description: "Historique DNS passif retourné par SecurityTrails; activé explicitement pour maîtriser le quota API.",
+      url: "https://api.securitytrails.com/v1/history/" + encodeURIComponent(rootHost) + "/dns/" + recordType,
+      requiredEnv: "SECURITYTRAILS_API_KEY",
+      headers: { APIKEY: env.SECURITYTRAILS_API_KEY },
+      parse: (payload) => {
+        const records = Array.isArray(payload?.records) ? payload.records : [];
+        const historical = records.flatMap((record) => {
+          const values = Array.isArray(record?.values) ? record.values : [];
+          return values.map((value) => ({
+            host: rootHost,
+            type: recordType.toUpperCase(),
+            value: String(value?.ip || value?.value || value?.host || value || "").trim(),
+            first_seen: String(record?.first_seen || value?.first_seen || ""),
+            last_seen: String(record?.last_seen || value?.last_seen || ""),
+          })).filter((item) => item.value);
+        }).slice(0, 200);
+        return { count: historical.length, note: historical.length + " enregistrement(s) DNS historique(s) retourné(s) par SecurityTrails", archivedUrls: [], hosts: [], registrationEvents: [], historicalDns: historical };
+      },
+    })) : [];
     const escapedRootHost = rootHost.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const advancedDefinitions = [
       {
@@ -1851,6 +1883,7 @@ async function discoverPassiveSurface(rootHost, options, env = null) {
     const sourceResultsBatch = await Promise.all([
       ...sourceDefinitions.map((definition) => collectPassiveSource(definition)),
       ...optionalDefinitions.map((definition) => env?.[definition.requiredEnv] ? collectPassiveSource(definition) : unconfiguredPassiveSource(definition)),
+      ...securityTrailsHistoryDefinitions.map((definition) => collectPassiveSource(definition)),
       ...advancedDefinitions.map((definition) => definition.parseText ? collectPassiveTextSource(definition) : collectPassiveSource(definition)),
       collectCommonCrawlSource(rootHost),
     ]);
@@ -1859,6 +1892,7 @@ async function discoverPassiveSurface(rootHost, options, env = null) {
       sourceResults.push(sourceResult.result);
       archivedUrls.push(...(sourceResult.parsed.archivedUrls || []));
       registrationEvents.push(...(sourceResult.parsed.registrationEvents || []));
+      historicalDns.push(...(sourceResult.parsed.historicalDns || []).map((item) => ({ ...item, source: item.source || sourceResult.descriptor.name, source_url: item.source_url || sourceResult.descriptor.source_url })));
       for (const item of sourceResult.parsed.archivedUrls || []) {
         const host = hostFromPublicUrl(item.url);
         if (host && inScopeHost(host, rootHost) && host !== rootHost) addRelated({ host, relation: "public-observation", source: sourceResult.descriptor.name, source_url: sourceResult.descriptor.source_url, detail: "Hôte observé dans une source publique; cela ne prouve pas qu’il soit actuellement actif." });
@@ -1877,6 +1911,7 @@ async function discoverPassiveSurface(rootHost, options, env = null) {
     subdomains,
     relatedDomains: relatedDomains.slice(0, 500),
     dnsRecords,
+    historicalDns: historicalDns.slice(0, 400),
     passiveSources,
     sourceResults,
     archivedUrls: archivedUrls.slice(0, MAX_PASSIVE_ARCHIVED_URLS),
@@ -2034,6 +2069,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null, ac
     subdomains: [],
     related_domains: [],
     dns_records: [],
+    historical_dns: [],
     passive_sources: [],
     source_results: [],
     archived_urls: [],
@@ -2041,10 +2077,11 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null, ac
   };
   if (safeHost(finalUrl)) {
     const surface = await surfacePromise;
-    finishPerformanceStage(surfaceStage, { sources: surface.sourceResults.length, subdomains: surface.subdomains.length, dns: surface.dnsRecords.length, related: surface.relatedDomains.length });
+    finishPerformanceStage(surfaceStage, { sources: surface.sourceResults.length, subdomains: surface.subdomains.length, dns: surface.dnsRecords.length, historical_dns: surface.historicalDns.length, related: surface.relatedDomains.length });
     report.subdomains = surface.subdomains;
     report.related_domains = surface.relatedDomains;
     report.dns_records = surface.dnsRecords;
+    report.historical_dns = surface.historicalDns;
     report.passive_sources = surface.passiveSources;
     report.source_results = surface.sourceResults;
     report.archived_urls = surface.archivedUrls;
@@ -2066,6 +2103,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null, ac
     finishPerformanceStage(mapsStage, { enabled: Boolean(surface.subdomains.length && activeMode), mapped: Math.max(0, report.targets.length - 1), limit: mapLimit });
     if (surface.relatedDomains.length) report.findings.push({ level: "info", title: "Relations publiques observées", detail: surface.relatedDomains.length + " nom(s) sont associés par certificat ou CNAME; cela ne prouve ni une propriété commune ni un serveur exclusif." });
     if (surface.dnsRecords.length) report.findings.push({ level: "info", title: "DNS public ajouté à la surface", detail: surface.dnsRecords.length + " enregistrement(s) DNS ont été collectés via DNS-over-HTTPS." });
+    if (surface.historicalDns.length) report.findings.push({ level: "info", title: "Historique DNS passif ajouté", detail: surface.historicalDns.length + " enregistrement(s) historique(s) ont été retournés par SecurityTrails; il s’agit d’observations historiques, pas d’une résolution active." });
     const portsStage = startPerformanceStage(performanceReport, "web-port-probes");
     const portScan = portScanEnabled ? await scanCommonWebPorts(report.targets) : { status: "disabled", ports: ACTIVE_WEB_PORTS, targets: [], probes: [], open: [], duration_ms: 0 };
     finishPerformanceStage(portsStage, { enabled: portScanEnabled, probes: portScan.probes.length, open: portScan.open.length });
@@ -2102,7 +2140,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null, ac
       performanceFunctions: performanceReport.functions.length,
       performanceStages: performanceReport.stages.length,
       configuredSources: report.source_results.filter((item) => item.configured !== false).length,
-      resultsReturned: allNodes.length + allEvidence.length + report.subdomains.length + report.related_domains.length + report.dns_records.length + report.archived_urls.length + report.registration_events.length + report.port_scan.open.length,
+      resultsReturned: allNodes.length + allEvidence.length + report.subdomains.length + report.related_domains.length + report.dns_records.length + report.historical_dns.length + report.archived_urls.length + report.registration_events.length + report.port_scan.open.length,
     });
     for (const sensor of report.sensors) {
       if (sensor.source_id === "assets") {
@@ -2187,6 +2225,7 @@ function exportCsv(report) {
     rows.push(["technology", target.target_url, technology.name, technology.version, technology.layer, technology.version_source || "public-signal", technology.confidence]);
   }
   for (const record of report.dns_records || []) rows.push(["dns", report.target_url, record.host, record.type, "DNS", record.source, record.value]);
+  for (const record of report.historical_dns || []) rows.push(["historical-dns", report.target_url, record.host, record.type, "DNS history", record.source || "SecurityTrails", record.value + " · " + (record.first_seen || "") + " → " + (record.last_seen || "")]);
   for (const relation of report.related_domains || []) rows.push(["relation", report.target_url, relation.host, "", relation.relation, relation.source, relation.detail]);
   for (const source of report.source_results || []) rows.push(["passive-source", report.target_url, source.id, source.status, "source", source.source_url, source.note]);
   for (const event of report.registration_events || []) rows.push(["rdap-event", report.target_url, event.action, event.date, "registration", event.source, "public metadata"]);
