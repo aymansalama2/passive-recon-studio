@@ -38,6 +38,7 @@ const MAX_PASSIVE_ARCHIVED_URLS = 50;
 const ACTIVE_WEB_PORTS = [80, 443, 8080, 8443];
 const MAX_REDIRECT_HOPS = 5;
 const MAX_PORT_TARGETS = 2;
+const MAX_SOURCE_HOSTS = 250;
 const DNS_RECORD_TYPES = ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA"];
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
@@ -45,6 +46,66 @@ const JSON_HEADERS = {
   "x-content-type-options": "nosniff",
   "access-control-allow-origin": "*",
 };
+
+function perfClock() {
+  return typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now();
+}
+
+function roundMs(value) {
+  return Math.max(0, Math.round(Number(value || 0) * 10) / 10);
+}
+
+function createPerformance() {
+  return {
+    version: "1.0",
+    started_at: nowIso(),
+    started_ms: perfClock(),
+    stages: [],
+    functions: [],
+    parallelism: {
+      same_origin_assets: "parallel",
+      public_artifacts: "parallel",
+      passive_sources: "parallel",
+      dns_records: "parallel",
+      web_port_probes: "parallel",
+      redirects: "sequential_same_origin_hops",
+    },
+    budgets: {
+      max_assets: MAX_ASSETS,
+      max_public_artifacts: MAX_PUBLIC_ARTIFACTS,
+      max_subdomains: MAX_PASSIVE_SUBDOMAINS,
+      max_secondary_maps: MAX_SECONDARY_MAPS,
+      max_port_targets: MAX_PORT_TARGETS,
+      web_ports: ACTIVE_WEB_PORTS,
+    },
+  };
+}
+
+function addPerformanceRow(performanceReport, bucket, id, durationMs, extra = {}) {
+  if (!performanceReport) return null;
+  const row = { id, duration_ms: roundMs(durationMs), ...extra };
+  performanceReport[bucket].push(row);
+  return row;
+}
+
+function startPerformanceStage(performanceReport, id) {
+  return { performanceReport, id, startedMs: perfClock() };
+}
+
+function finishPerformanceStage(scope, extra = {}) {
+  if (!scope) return null;
+  return addPerformanceRow(scope.performanceReport, "stages", scope.id, perfClock() - scope.startedMs, extra);
+}
+
+function finalizePerformance(performanceReport) {
+  if (!performanceReport) return null;
+  performanceReport.total_ms = roundMs(perfClock() - performanceReport.started_ms);
+  performanceReport.completed_at = nowIso();
+  const rows = [...performanceReport.stages, ...performanceReport.functions];
+  performanceReport.slowest_operation = rows.reduce((slowest, row) => !slowest || row.duration_ms > slowest.duration_ms ? row : slowest, null);
+  delete performanceReport.started_ms;
+  return performanceReport;
+}
 
 function decodeBase64(value) {
   const binary = atob(value);
@@ -179,6 +240,7 @@ async function readD1Report(jobId, env) {
 }
 
 async function fetchLimitedText(sourceUrl, options = {}) {
+  const startedMs = perfClock();
   const timeoutMs = Number(options.timeoutMs) || 8000;
   const maxBytes = Number(options.maxBytes) || MAX_PASSIVE_BYTES;
   const controller = new AbortController();
@@ -191,19 +253,21 @@ async function fetchLimitedText(sourceUrl, options = {}) {
       headers: {
         accept: options.accept || "text/plain,text/html,application/javascript,text/css,application/json;q=0.9,*/*;q=0.1",
         "user-agent": options.userAgent || "BlackTracer-Technology-Map/2.5 authorized-public-read",
+        ...(options.headers || {}),
       },
     });
     const contentLength = Number(response.headers.get("content-length") || 0);
     if (contentLength && contentLength > maxBytes) throw new Error("Réponse publique trop volumineuse");
     const text = await response.text();
     if (text.length > maxBytes) throw new Error("Réponse publique trop volumineuse");
-    return { response, text };
+    return { response, text, duration_ms: roundMs(perfClock() - startedMs) };
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function fetchLimitedBytes(sourceUrl, options = {}) {
+  const startedMs = perfClock();
   const timeoutMs = Number(options.timeoutMs) || 5000;
   const maxBytes = Number(options.maxBytes) || 300_000;
   const controller = new AbortController();
@@ -216,19 +280,21 @@ async function fetchLimitedBytes(sourceUrl, options = {}) {
       headers: {
         accept: options.accept || "*/*",
         "user-agent": options.userAgent || "BlackTracer-Technology-Map/2.5 authorized-public-read",
+        ...(options.headers || {}),
       },
     });
     const contentLength = Number(response.headers.get("content-length") || 0);
     if (contentLength && contentLength > maxBytes) throw new Error("Réponse publique trop volumineuse");
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.byteLength > maxBytes) throw new Error("Réponse publique trop volumineuse");
-    return { response, bytes };
+    return { response, bytes, duration_ms: roundMs(perfClock() - startedMs) };
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function requestMetadata(sourceUrl, method, options = {}) {
+  const startedMs = perfClock();
   const timeoutMs = Number(options.timeoutMs) || 5000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -240,15 +306,17 @@ async function requestMetadata(sourceUrl, method, options = {}) {
       headers: {
         accept: options.accept || "*/*",
         "user-agent": "BlackTracer-Technology-Map/2.5 authorized-active-check",
+        ...(options.headers || {}),
       },
     });
-    return { response, headers: headersObject(response) };
+    return { response, headers: headersObject(response), duration_ms: roundMs(perfClock() - startedMs) };
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function traceRedirects(startUrl) {
+  const startedMs = perfClock();
   const chain = [];
   const initial = new URL(startUrl);
   let current = startUrl;
@@ -258,7 +326,7 @@ async function traceRedirects(startUrl) {
       const meta = await requestMetadata(current, "HEAD", { timeoutMs: 5000, redirect: "manual" });
       const status = meta.response.status;
       const location = meta.headers.location || "";
-      if (!firstHead) firstHead = { status, headers: meta.headers, url: current };
+      if (!firstHead) firstHead = { status, headers: meta.headers, url: current, duration_ms: meta.duration_ms };
       const hop = { url: current, status, location: location || null, server: meta.headers.server || "" };
       if (location) {
         try {
@@ -280,7 +348,7 @@ async function traceRedirects(startUrl) {
       break;
     }
   }
-  return { chain, firstHead };
+  return { chain, firstHead, duration_ms: roundMs(perfClock() - startedMs) };
 }
 
 function extractStaticEntryPoints(resourceUrl, textValue) {
@@ -339,6 +407,7 @@ async function sha256Hex(bytes) {
 }
 
 async function scanFavicon(pageUrl) {
+  const startedMs = perfClock();
   const faviconUrl = new URL("/favicon.ico", pageUrl).toString();
   try {
     const result = await fetchLimitedBytes(faviconUrl, { timeoutMs: 5000, maxBytes: 256_000, accept: "image/ico,image/png,image/svg+xml,*/*;q=0.1" });
@@ -348,37 +417,44 @@ async function scanFavicon(pageUrl) {
       content_type: result.response.headers.get("content-type") || "non exposé",
       size: result.bytes.byteLength,
       sha256: result.response.ok ? await sha256Hex(result.bytes) : "",
+      duration_ms: roundMs(perfClock() - startedMs),
     };
   } catch (error) {
-    return { url: faviconUrl, status: null, content_type: "non lu", size: 0, sha256: "", error: error instanceof Error ? error.message : "Favicon inaccessible" };
+    return { url: faviconUrl, status: null, content_type: "non lu", size: 0, sha256: "", duration_ms: roundMs(perfClock() - startedMs), error: error instanceof Error ? error.message : "Favicon inaccessible" };
   }
 }
 
-async function runActiveHttpChecks(pageUrl, html, headers, assets, artifacts) {
-  const redirects = await traceRedirects(pageUrl);
-  let optionsProbe = null;
-  try {
-    const result = await requestMetadata(pageUrl, "OPTIONS", { timeoutMs: 5000, redirect: "manual" });
-    optionsProbe = { status: result.response.status, allow: result.headers.allow || "", access_control_allow_origin: result.headers["access-control-allow-origin"] || "", access_control_allow_methods: result.headers["access-control-allow-methods"] || "" };
-  } catch (error) {
-    optionsProbe = { status: null, error: error instanceof Error ? error.message : "OPTIONS indisponible" };
-  }
+async function runActiveHttpChecks(pageUrl, html, headers, assets, artifacts, timings = {}) {
+  const startedMs = perfClock();
+  const [redirects, optionsProbe, favicon] = await Promise.all([
+    traceRedirects(pageUrl),
+    (async () => {
+      try {
+        const result = await requestMetadata(pageUrl, "OPTIONS", { timeoutMs: 5000, redirect: "manual" });
+        return { status: result.response.status, allow: result.headers.allow || "", access_control_allow_origin: result.headers["access-control-allow-origin"] || "", access_control_allow_methods: result.headers["access-control-allow-methods"] || "", duration_ms: result.duration_ms };
+      } catch (error) {
+        return { status: null, error: error instanceof Error ? error.message : "OPTIONS indisponible", duration_ms: 0 };
+      }
+    })(),
+    scanFavicon(pageUrl),
+  ]);
+  const entryPointStartedMs = perfClock();
   const entryPoints = extractEntryPoints(pageUrl, html, assets);
-  const favicon = await scanFavicon(pageUrl);
+  const entryPointDuration = roundMs(perfClock() - entryPointStartedMs);
   const successfulArtifacts = (artifacts || []).filter((item) => item.status >= 200 && item.status < 400).length;
   const results = [
-    { id: "http-get", status: "complete", count: 1, detail: "Réponse GET racine reçue." },
-    { id: "http-head", status: redirects.firstHead ? "complete" : "unavailable", count: redirects.firstHead ? 1 : 0, detail: redirects.firstHead ? "Métadonnées HEAD reçues." : "HEAD indisponible." },
-    { id: "http-options", status: optionsProbe.status != null ? "complete" : "unavailable", count: optionsProbe.status != null ? 1 : 0, detail: optionsProbe.status != null ? "OPTIONS reçu; Allow/CORS enregistrés sans exécuter d’action." : optionsProbe.error },
-    { id: "redirect-chain", status: redirects.chain.length ? "complete" : "unavailable", count: redirects.chain.length, detail: redirects.chain.length + " hop(s) HEAD observé(s)." },
-    { id: "headers-fingerprint", status: "complete", count: Object.keys(headers || {}).length, detail: "En-têtes, cookies et marqueurs CDN recoupés." },
-    { id: "same-origin-assets", status: "complete", count: (assets || []).filter((asset) => asset.analyzed).length, detail: "Ressources same-origin analysées." },
-    { id: "linked-entry-points", status: "complete", count: entryPoints.length, detail: "Chemins explicitement visibles, sans wordlist ni brute-force." },
-    { id: "standard-endpoints", status: "complete", count: successfulArtifacts, detail: successfulArtifacts + " endpoint(s) public(s) accessible(s)." },
-    { id: "favicon-fingerprint", status: favicon.status >= 200 && favicon.status < 400 ? "complete" : "limited", count: favicon.status >= 200 && favicon.status < 400 ? 1 : 0, detail: favicon.status ? "HTTP " + favicon.status + "; empreinte conservée sans contenu." : favicon.error },
-    { id: "tls-posture", status: "complete", count: 1, detail: new URL(pageUrl).protocol === "https:" ? "HTTPS public observé." : "HTTP sans TLS." },
+    { id: "http-get", status: "complete", count: 1, duration_ms: timings.rootFetchDuration || 0, detail: "Réponse GET racine reçue." },
+    { id: "http-head", status: redirects.firstHead ? "complete" : "unavailable", count: redirects.firstHead ? 1 : 0, duration_ms: redirects.firstHead?.duration_ms || 0, detail: redirects.firstHead ? "Métadonnées HEAD reçues." : "HEAD indisponible." },
+    { id: "http-options", status: optionsProbe.status != null ? "complete" : "unavailable", count: optionsProbe.status != null ? 1 : 0, duration_ms: optionsProbe.duration_ms || 0, detail: optionsProbe.status != null ? "OPTIONS reçu; Allow/CORS enregistrés sans exécuter d’action." : optionsProbe.error },
+    { id: "redirect-chain", status: redirects.chain.length ? "complete" : "unavailable", count: redirects.chain.length, duration_ms: redirects.duration_ms, detail: redirects.chain.length + " hop(s) HEAD observé(s)." },
+    { id: "headers-fingerprint", status: "complete", count: Object.keys(headers || {}).length, duration_ms: timings.headersDuration || 0, detail: "En-têtes, cookies et marqueurs CDN recoupés." },
+    { id: "same-origin-assets", status: "complete", count: (assets || []).filter((asset) => asset.analyzed).length, duration_ms: timings.assetsDuration || 0, detail: "Ressources same-origin analysées." },
+    { id: "linked-entry-points", status: "complete", count: entryPoints.length, duration_ms: entryPointDuration, detail: "Chemins explicitement visibles, sans wordlist ni brute-force." },
+    { id: "standard-endpoints", status: "complete", count: successfulArtifacts, duration_ms: timings.artifactsDuration || 0, detail: successfulArtifacts + " endpoint(s) public(s) accessible(s)." },
+    { id: "favicon-fingerprint", status: favicon.status >= 200 && favicon.status < 400 ? "complete" : "limited", count: favicon.status >= 200 && favicon.status < 400 ? 1 : 0, duration_ms: favicon.duration_ms || 0, detail: favicon.status ? "HTTP " + favicon.status + "; empreinte conservée sans contenu." : favicon.error },
+    { id: "tls-posture", status: "complete", count: 1, duration_ms: timings.tlsDuration || 0, detail: new URL(pageUrl).protocol === "https:" ? "HTTPS public observé." : "HTTP sans TLS." },
   ];
-  return { results, redirects: redirects.chain, head: redirects.firstHead, options: optionsProbe, entryPoints, favicon };
+  return { results, redirects: redirects.chain, head: redirects.firstHead, options: optionsProbe, entryPoints, favicon, duration_ms: roundMs(perfClock() - startedMs) };
 }
 
 function publicProbeHost(host) {
@@ -388,8 +464,10 @@ function publicProbeHost(host) {
 }
 
 async function scanCommonWebPorts(targets) {
+  const startedMs = perfClock();
   const selectedTargets = (targets || []).slice(0, MAX_PORT_TARGETS);
   const probes = await Promise.all(selectedTargets.flatMap((target) => ACTIVE_WEB_PORTS.map(async (port) => {
+    const probeStartedMs = perfClock();
     const base = new URL(target.target_url);
     const scheme = port === 443 || port === 8443 ? "https:" : "http:";
     base.protocol = scheme;
@@ -400,12 +478,12 @@ async function scanCommonWebPorts(targets) {
     const url = base.toString();
     try {
       const result = await requestMetadata(url, "HEAD", { timeoutMs: 2500, redirect: "manual" });
-      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "open", reachability: result.response.status >= 500 ? "edge_or_proxy_response" : "http_endpoint_or_redirect", service: result.headers.server || scheme.slice(0, -1).toUpperCase(), http_status: result.response.status, server: result.headers.server || "", content_type: result.headers["content-type"] || "" };
+      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "open", reachability: result.response.status >= 500 ? "edge_or_proxy_response" : "http_endpoint_or_redirect", service: result.headers.server || scheme.slice(0, -1).toUpperCase(), http_status: result.response.status, server: result.headers.server || "", content_type: result.headers["content-type"] || "", duration_ms: result.duration_ms };
     } catch (error) {
-      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "closed_or_filtered", reachability: "no_http_response", service: "unknown", http_status: null, error: error instanceof Error ? error.message : "Service inaccessible" };
+      return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "closed_or_filtered", reachability: "no_http_response", service: "unknown", http_status: null, duration_ms: roundMs(perfClock() - probeStartedMs), error: error instanceof Error ? error.message : "Service inaccessible" };
     }
   })));
-  return { status: "complete", ports: ACTIVE_WEB_PORTS, targets: selectedTargets.map((target) => target.target_url), probes, open: probes.filter((probe) => probe.state === "open") };
+  return { status: "complete", ports: ACTIVE_WEB_PORTS, targets: selectedTargets.map((target) => target.target_url), probes, open: probes.filter((probe) => probe.state === "open"), duration_ms: roundMs(perfClock() - startedMs) };
 }
 
 function addDetection(nodes, evidence, targetUrl, item) {
@@ -542,9 +620,11 @@ function headersObject(response) {
 }
 
 async function scanSameOriginAssets(pageUrl, html, maxAssets = MAX_ASSETS) {
+  const startedMs = perfClock();
   const resources = extractSameOriginResources(pageUrl, html, maxAssets);
   const aggregate = { nodes: [], evidence: [] };
   const assets = await Promise.all(resources.map(async (resource) => {
+    const assetStartedMs = perfClock();
     try {
       const result = await fetchLimitedText(resource.url, {
         timeoutMs: 6000,
@@ -566,6 +646,7 @@ async function scanSameOriginAssets(pageUrl, html, maxAssets = MAX_ASSETS) {
         analyzed: Boolean(result.response.ok && textLike),
         entry_points: textLike ? extractStaticEntryPoints(resource.url, result.text) : [],
         source_map_urls: textLike ? [...result.text.matchAll(/sourceMappingURL=([^\s*]+)|sourceMappingURL\s*:\s*[\"']([^\"']+)/gi)].map((item) => item[1] || item[2]).slice(0, 3) : [],
+        duration_ms: roundMs(perfClock() - assetStartedMs),
       };
     } catch (error) {
       return {
@@ -578,11 +659,12 @@ async function scanSameOriginAssets(pageUrl, html, maxAssets = MAX_ASSETS) {
         analyzed: false,
         entry_points: [],
         source_map_urls: [],
+        duration_ms: roundMs(perfClock() - assetStartedMs),
         error: error instanceof Error ? error.message : "Ressource inaccessible",
       };
     }
   }));
-  return { assets, detection: aggregate };
+  return { assets, detection: aggregate, duration_ms: roundMs(perfClock() - startedMs) };
 }
 
 function publicArtifactUrls(pageUrl, assets, maxArtifacts = MAX_PUBLIC_ARTIFACTS) {
@@ -604,10 +686,11 @@ function publicArtifactUrls(pageUrl, assets, maxArtifacts = MAX_PUBLIC_ARTIFACTS
 }
 
 async function scanPublicArtifacts(pageUrl, assets, maxArtifacts = MAX_PUBLIC_ARTIFACTS) {
+  const startedMs = perfClock();
   const urls = publicArtifactUrls(pageUrl, assets, maxArtifacts);
   const aggregate = { nodes: [], evidence: [] };
-  const artifacts = [];
-  for (const artifactUrl of urls) {
+  const collected = await Promise.all(urls.map(async (artifactUrl) => {
+    const artifactStartedMs = perfClock();
     const pathname = new URL(artifactUrl).pathname;
     const sourceMap = /\.map(?:$|[?#])/i.test(artifactUrl);
     try {
@@ -618,29 +701,38 @@ async function scanPublicArtifacts(pageUrl, assets, maxArtifacts = MAX_PUBLIC_AR
       });
       const responseHeaders = headersObject(result.response);
       const contentType = responseHeaders["content-type"] || "";
-      if (result.response.ok) mergeDetection(aggregate, detectTechnologies(artifactUrl, result.text, responseHeaders));
-      artifacts.push({
-        url: artifactUrl,
-        path: pathname,
-        kind: sourceMap ? "source-map" : pathname === "/.well-known/security.txt" ? "security.txt" : pathname.split("/").pop() || "artifact",
-        status: result.response.status,
-        content_type: contentType || "non exposé",
-        size: result.text.length,
-        public: true,
-      });
+      return {
+        artifact: {
+          url: artifactUrl,
+          path: pathname,
+          kind: sourceMap ? "source-map" : pathname === "/.well-known/security.txt" ? "security.txt" : pathname.split("/").pop() || "artifact",
+          status: result.response.status,
+          content_type: contentType || "non exposé",
+          size: result.text.length,
+          public: true,
+          duration_ms: roundMs(perfClock() - artifactStartedMs),
+        },
+        detection: result.response.ok ? detectTechnologies(artifactUrl, result.text, responseHeaders) : { nodes: [], evidence: [] },
+      };
     } catch (error) {
-      artifacts.push({
-        url: artifactUrl,
-        path: pathname,
-        kind: sourceMap ? "source-map" : pathname.split("/").pop() || "artifact",
-        status: null,
-        content_type: "non lu",
-        size: 0,
-        public: false,
-        error: error instanceof Error ? error.message : "Artefact inaccessible",
-      });
+      return {
+        artifact: {
+          url: artifactUrl,
+          path: pathname,
+          kind: sourceMap ? "source-map" : pathname.split("/").pop() || "artifact",
+          status: null,
+          content_type: "non lu",
+          size: 0,
+          public: false,
+          duration_ms: roundMs(perfClock() - artifactStartedMs),
+          error: error instanceof Error ? error.message : "Artefact inaccessible",
+        },
+        detection: { nodes: [], evidence: [] },
+      };
     }
-  }
+  }));
+  const artifacts = collected.map((item) => item.artifact);
+  for (const item of collected) mergeDetection(aggregate, item.detection);
   const successful = artifacts.filter((item) => item.status >= 200 && item.status < 400);
   const sourceMaps = successful.filter((item) => item.kind === "source-map").length;
   const status = successful.length ? "recovered" : "limited";
@@ -658,6 +750,7 @@ async function scanPublicArtifacts(pageUrl, assets, maxArtifacts = MAX_PUBLIC_AR
       note: successful.length ? successful.length + " artefact(s) public(s) accessible(s); métadonnées uniquement." : "Aucun artefact public standard accessible dans cette passe.",
       artifacts,
     },
+    duration_ms: roundMs(perfClock() - startedMs),
   };
 }
 
@@ -794,12 +887,28 @@ function makeStats(nodes, evidence, security, targetCount, surface = {}, extra =
     dns_records: Array.isArray(surface.dnsRecords) ? surface.dnsRecords.length : 0,
     passive_sources: Array.isArray(surface.passiveSources) ? surface.passiveSources.length : 0,
     passive_source_results: Array.isArray(surface.sourceResults) ? surface.sourceResults.length : 0,
+    performance_ms: Number(extra.performanceMs) || 0,
+    performance_functions: Number(extra.performanceFunctions) || 0,
+    performance_stages: Number(extra.performanceStages) || 0,
+    slowest_operation_ms: Number(extra.slowestOperationMs) || 0,
+    configured_sources: Number(extra.configuredSources) || 0,
+    results_returned: Number(extra.resultsReturned) || 0,
   };
 }
 
 function activeRequestCount(results = []) {
   const requestMethods = new Set(["http-get", "http-head", "http-options", "redirect-chain", "favicon-fingerprint", "web-port-probe"]);
   return results.filter((item) => requestMethods.has(item.id)).reduce((sum, item) => sum + (item.count || 0), 0);
+}
+
+function configForEnv(env) {
+  return {
+    ...CONFIG,
+    sources: (CONFIG.sources || []).map((source) => ({
+      ...source,
+      configured: source.requires_key ? Boolean(env?.[source.requires_key]) : true,
+    })),
+  };
 }
 
 function normalizePassiveHost(value) {
@@ -812,9 +921,10 @@ function inScopeHost(host, rootHost) {
   return host === rootHost || host.endsWith("." + rootHost);
 }
 
-async function fetchPassiveJson(sourceUrl) {
+async function fetchPassiveJson(sourceUrl, options = {}) {
+  const startedMs = perfClock();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
+  const timer = setTimeout(() => controller.abort(), Number(options.timeoutMs) || 8000);
   try {
     const response = await fetch(sourceUrl, {
       method: "GET",
@@ -823,6 +933,7 @@ async function fetchPassiveJson(sourceUrl) {
       headers: {
         accept: "application/json,text/plain;q=0.8,*/*;q=0.1",
         "user-agent": "BlackTracer-Technology-Map/2.5 authorized-passive-surface",
+        ...(options.headers || {}),
       },
     });
     const text = await response.text();
@@ -842,14 +953,15 @@ function orderedHosts(values) {
 }
 
 async function discoverCertificateNames(rootHost) {
-  if (rootHost.split(".").length < 2) return { names: [], sourceUrl: "", warning: "Certificate Transparency nécessite un domaine public." };
+  const startedMs = perfClock();
+  if (rootHost.split(".").length < 2) return { names: [], sourceUrl: "", sources: [], duration_ms: roundMs(perfClock() - startedMs), warning: "Certificate Transparency nécessite un domaine public." };
   const queries = [
     "https://api.certspotter.com/v1/issuances?domain=" + encodeURIComponent(rootHost) + "&include_subdomains=true&expand=dns_names",
     "https://crt.sh/?q=%25." + encodeURIComponent(rootHost) + "&output=json",
     "https://crt.sh/?q=" + encodeURIComponent(rootHost) + "&output=json",
   ];
-  const errors = [];
-  for (const sourceUrl of queries) {
+  const responses = await Promise.all(queries.map(async (sourceUrl) => {
+    const sourceStartedMs = perfClock();
     try {
       const payload = await fetchPassiveJson(sourceUrl);
       const names = new Set();
@@ -862,16 +974,19 @@ async function discoverCertificateNames(rootHost) {
           }
         }
       }
-      if (names.size) return { names: orderedHosts(names), sourceUrl, warning: "" };
+      return { sourceUrl, names: [...names], error: "", duration_ms: roundMs(perfClock() - sourceStartedMs) };
     } catch (error) {
-      errors.push(error instanceof Error ? error.message : "source inaccessible");
+      return { sourceUrl, names: [], error: error instanceof Error ? error.message : "source inaccessible", duration_ms: roundMs(perfClock() - sourceStartedMs) };
     }
-  }
-  const detail = errors.length ? ": " + errors.slice(0, 2).join(", ") + "." : ": aucun nom retourné.";
-  return { names: [], sourceUrl: queries[0], warning: "Certificate Transparency indisponible" + detail };
+  }));
+  const names = orderedHosts(new Set(responses.flatMap((item) => item.names)));
+  const errors = responses.filter((item) => item.error).map((item) => item.error);
+  const detail = errors.length ? ": " + errors.slice(0, 2).join(", ") + "." : names.length ? "" : ": aucun nom retourné.";
+  return { names, sourceUrl: responses.find((item) => item.names.length)?.sourceUrl || queries[0], sources: responses, duration_ms: roundMs(perfClock() - startedMs), warning: errors.length === responses.length ? "Certificate Transparency indisponible" + detail : errors.length ? "Certificate Transparency partiellement disponible" + detail : "" };
 }
 
 async function queryPublicDns(host, recordType) {
+  const startedMs = perfClock();
   const sourceUrl = "https://dns.google/resolve?name=" + encodeURIComponent(host) + "&type=" + recordType;
   try {
     const payload = await fetchPassiveJson(sourceUrl);
@@ -885,9 +1000,10 @@ async function queryPublicDns(host, recordType) {
         source_url: sourceUrl,
       })),
       warnings: [],
+      duration_ms: roundMs(perfClock() - startedMs),
     };
   } catch (error) {
-    return { records: [], warnings: ["DNS " + recordType + " indisponible: " + (error instanceof Error ? error.message : "source inaccessible") + "."] };
+    return { records: [], warnings: ["DNS " + recordType + " indisponible: " + (error instanceof Error ? error.message : "source inaccessible") + "."], duration_ms: roundMs(perfClock() - startedMs) };
   }
 }
 
@@ -900,24 +1016,35 @@ function hostFromPublicUrl(value) {
 }
 
 async function collectPassiveSource(definition) {
+  const startedMs = perfClock();
   try {
-    const payload = await fetchPassiveJson(definition.url);
+    const requestUrl = typeof definition.requestUrl === "function" ? definition.requestUrl() : definition.requestUrl || definition.url;
+    const payload = await fetchPassiveJson(requestUrl, { headers: definition.headers, timeoutMs: definition.timeoutMs || 7000 });
     const parsed = definition.parse(payload);
     return {
-      descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url },
-      result: { id: definition.id, status: "complete", count: parsed.count, note: parsed.note || "Résultat public reçu.", source_url: definition.url },
+      descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url, optional: Boolean(definition.optional || definition.requiredEnv), requires_key: definition.requiredEnv || null, configured: true },
+      result: { id: definition.id, status: "complete", count: parsed.count, note: parsed.note || "Résultat public reçu.", source_url: definition.url, duration_ms: roundMs(perfClock() - startedMs), configured: true },
       parsed,
     };
   } catch (error) {
     return {
-      descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url },
-      result: { id: definition.id, status: "unavailable", count: 0, note: error instanceof Error ? error.message : "Source inaccessible.", source_url: definition.url },
+      descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url, optional: Boolean(definition.optional || definition.requiredEnv), requires_key: definition.requiredEnv || null, configured: true },
+      result: { id: definition.id, status: "unavailable", count: 0, note: error instanceof Error ? error.message : "Source inaccessible.", source_url: definition.url, duration_ms: roundMs(perfClock() - startedMs), configured: true },
       parsed: { count: 0, note: "Source inaccessible.", archivedUrls: [], hosts: [], registrationEvents: [] },
     };
   }
 }
 
+function unconfiguredPassiveSource(definition) {
+  return {
+    descriptor: { id: definition.id, name: definition.name, method: definition.method, description: definition.description, source_url: definition.url, optional: true, requires_key: definition.requiredEnv, configured: false },
+    result: { id: definition.id, status: "not_configured", count: 0, note: "Connecteur optionnel non configuré; ajoutez " + definition.requiredEnv + " côté serveur pour l’activer.", source_url: definition.url, duration_ms: 0, configured: false },
+    parsed: { count: 0, note: "Connecteur non configuré.", archivedUrls: [], hosts: [], registrationEvents: [] },
+  };
+}
+
 async function collectCommonCrawlSource(rootHost) {
+  const startedMs = perfClock();
   const descriptor = {
     id: "commoncrawl",
     name: "Common Crawl",
@@ -933,13 +1060,14 @@ async function collectCommonCrawlSource(rootHost) {
     const queryUrl = indexUrl + (indexUrl.includes("?") ? "&" : "?") + "url=" + encodeURIComponent(rootHost + "/*") + "&output=json&filter=status:200&collapse=urlkey&limit=50";
     const result = await fetchLimitedText(queryUrl, { timeoutMs: 8000, maxBytes: MAX_PASSIVE_BYTES, accept: "application/json,text/plain;q=0.9,*/*;q=0.1" });
     const items = result.text.split(/\r?\n/).filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean).map((item) => ({ url: item.url, timestamp: item.timestamp, status: item.status })).filter((item) => item.url);
-    return { descriptor: { ...descriptor, source_url: queryUrl }, result: { id: "commoncrawl", status: "complete", count: items.length, note: items.length + " URL(s) indexées", source_url: queryUrl }, parsed: { archivedUrls: items.slice(0, MAX_PASSIVE_ARCHIVED_URLS), hosts: [], registrationEvents: [] } };
+    return { descriptor: { ...descriptor, source_url: queryUrl, configured: true }, result: { id: "commoncrawl", status: "complete", count: items.length, note: items.length + " URL(s) indexées", source_url: queryUrl, duration_ms: roundMs(perfClock() - startedMs), configured: true }, parsed: { archivedUrls: items.slice(0, MAX_PASSIVE_ARCHIVED_URLS), hosts: [], registrationEvents: [] } };
   } catch (error) {
-    return { descriptor, result: { id: "commoncrawl", status: "unavailable", count: 0, note: error instanceof Error ? error.message : "Source inaccessible.", source_url: descriptor.source_url }, parsed: { archivedUrls: [], hosts: [], registrationEvents: [] } };
+    return { descriptor: { ...descriptor, configured: true }, result: { id: "commoncrawl", status: "unavailable", count: 0, note: error instanceof Error ? error.message : "Source inaccessible.", source_url: descriptor.source_url, duration_ms: roundMs(perfClock() - startedMs), configured: true }, parsed: { archivedUrls: [], hosts: [], registrationEvents: [] } };
   }
 }
 
-async function discoverPassiveSurface(rootHost, options) {
+async function discoverPassiveSurface(rootHost, options, env = null) {
+  const startedMs = perfClock();
   const subdomains = [];
   const dnsRecords = [];
   const relatedDomains = [];
@@ -948,7 +1076,13 @@ async function discoverPassiveSurface(rootHost, options) {
   const archivedUrls = [];
   const registrationEvents = [];
   const warnings = [];
+  const dnsOperations = [];
+  let certificateOperations = [];
   const relationKeys = new Set();
+  const subdomainLimit = Math.max(1, Math.min(Number(options.subdomain_limit) || MAX_PASSIVE_SUBDOMAINS, MAX_PASSIVE_SUBDOMAINS));
+  const dnsQueries = [...DNS_RECORD_TYPES.map((recordType) => ({ host: rootHost, recordType })), { host: "_dmarc." + rootHost, recordType: "TXT" }];
+  const certificatePromise = options.include_subdomains ? discoverCertificateNames(rootHost) : Promise.resolve(null);
+  const dnsPromise = options.include_dns ? Promise.all(dnsQueries.map((query) => queryPublicDns(query.host, query.recordType))) : Promise.resolve([]);
   const addRelated = (item) => {
     const host = normalizePassiveHost(item.host);
     const relation = String(item.relation || "");
@@ -958,16 +1092,19 @@ async function discoverPassiveSurface(rootHost, options) {
   };
 
   if (options.include_subdomains) {
-    const certificate = await discoverCertificateNames(rootHost);
-    const limit = Math.max(1, Math.min(Number(options.subdomain_limit) || MAX_PASSIVE_SUBDOMAINS, MAX_PASSIVE_SUBDOMAINS));
-    subdomains.push(...certificate.names.slice(0, limit));
+    const certificate = await certificatePromise;
+    subdomains.push(...certificate.names.slice(0, subdomainLimit));
     if (certificate.warning) warnings.push(certificate.warning);
     passiveSources.push({
       id: "crt-sh",
       name: "Certificate Transparency",
       method: "crt.sh + Cert Spotter",
       description: "Noms SAN de certificats publics; aucune brute-force ni connexion aux noms découverts.",
+      source_url: certificate.sourceUrl,
+      configured: true,
     });
+    sourceResults.push({ id: "crt-sh", status: certificate.names.length ? "complete" : "limited", count: certificate.names.length, note: certificate.names.length + " nom(s) SAN fusionné(s) depuis " + (certificate.sources?.length || 0) + " endpoint(s) CT.", source_url: certificate.sourceUrl, duration_ms: certificate.duration_ms || 0, configured: true });
+    certificateOperations = (certificate.sources || []).map((item) => ({ id: "certificate-transparency:" + new URL(item.sourceUrl).hostname, duration_ms: item.duration_ms, status: item.error ? "unavailable" : "complete", count: item.names.length }));
     for (const host of certificate.names.slice(0, 500)) {
       addRelated({
         host,
@@ -977,15 +1114,15 @@ async function discoverPassiveSurface(rootHost, options) {
         detail: "Nom public observé dans un certificat; il n'est pas forcément un serveur actif.",
       });
     }
-    if (certificate.names.length > limit) warnings.push((certificate.names.length - limit) + " sous-domaines supplémentaires sont visibles mais ne sont pas cartographiés dans cette passe.");
+    if (certificate.names.length > subdomainLimit) warnings.push((certificate.names.length - subdomainLimit) + " sous-domaines supplémentaires sont visibles mais ne sont pas cartographiés dans cette passe.");
   }
 
   if (options.include_dns) {
-    const dnsQueries = [...DNS_RECORD_TYPES.map((recordType) => ({ host: rootHost, recordType })), { host: "_dmarc." + rootHost, recordType: "TXT" }];
-    const results = await Promise.all(dnsQueries.map((query) => queryPublicDns(query.host, query.recordType)));
-    for (const result of results) {
+    const results = await dnsPromise;
+    for (const [index, result] of results.entries()) {
       dnsRecords.push(...result.records);
       warnings.push(...result.warnings);
+      dnsOperations.push({ id: "dns-query:" + dnsQueries[index].host + ":" + dnsQueries[index].recordType, duration_ms: result.duration_ms, status: result.warnings.length ? "unavailable" : "complete", count: result.records.length });
     }
     passiveSources.push({
       id: "dns-google",
@@ -1054,8 +1191,58 @@ async function discoverPassiveSurface(rootHost, options) {
         },
       },
     ];
+    const toScopedHost = (value) => {
+      const normalized = normalizePassiveHost(value);
+      if (!normalized) return null;
+      if (normalized === rootHost) return null;
+      if (inScopeHost(normalized, rootHost)) return normalized;
+      const candidate = normalizePassiveHost(normalized + "." + rootHost);
+      return candidate && candidate !== rootHost && inScopeHost(candidate, rootHost) ? candidate : null;
+    };
+    const optionalDefinitions = [
+      {
+        id: "securitytrails",
+        name: "SecurityTrails",
+        method: "Passive DNS API",
+        description: "Historique de sous-domaines retourné par l’API SecurityTrails, uniquement avec une clé serveur configurée.",
+        url: "https://api.securitytrails.com/v1/domain/" + encodeURIComponent(rootHost) + "/subdomains",
+        requiredEnv: "SECURITYTRAILS_API_KEY",
+        headers: { APIKEY: env?.SECURITYTRAILS_API_KEY || "" },
+        parse: (payload) => {
+          const hosts = [...new Set((Array.isArray(payload?.subdomains) ? payload.subdomains : []).map(toScopedHost).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) retourné(s) par SecurityTrails", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+      {
+        id: "virustotal",
+        name: "VirusTotal",
+        method: "Domain relationship API",
+        description: "Sous-domaines directs déjà référencés par VirusTotal, uniquement avec une clé serveur configurée.",
+        url: "https://www.virustotal.com/api/v3/domains/" + encodeURIComponent(rootHost) + "/subdomains?limit=40",
+        requiredEnv: "VIRUSTOTAL_API_KEY",
+        headers: { "x-apikey": env?.VIRUSTOTAL_API_KEY || "" },
+        parse: (payload) => {
+          const hosts = [...new Set((Array.isArray(payload?.data) ? payload.data : []).map((item) => toScopedHost(item?.id)).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) retourné(s) par VirusTotal", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+      {
+        id: "shodan",
+        name: "Shodan DNSDB",
+        method: "DNS domain API",
+        description: "Enregistrements et sous-domaines déjà indexés par Shodan; aucune nouvelle requête n’est envoyée à la cible.",
+        url: "https://api.shodan.io/dns/domain/" + encodeURIComponent(rootHost),
+        requestUrl: () => "https://api.shodan.io/dns/domain/" + encodeURIComponent(rootHost) + "?key=" + encodeURIComponent(env?.SHODAN_API_KEY || ""),
+        requiredEnv: "SHODAN_API_KEY",
+        parse: (payload) => {
+          const hosts = [...new Set((Array.isArray(payload?.subdomains) ? payload.subdomains : []).map(toScopedHost).filter(Boolean))].slice(0, MAX_SOURCE_HOSTS);
+          return { count: hosts.length, note: hosts.length + " hôte(s) retourné(s) par Shodan DNSDB", archivedUrls: [], hosts, registrationEvents: [] };
+        },
+      },
+    ];
     const sourceResultsBatch = await Promise.all([
       ...sourceDefinitions.map((definition) => collectPassiveSource(definition)),
+      ...optionalDefinitions.map((definition) => env?.[definition.requiredEnv] ? collectPassiveSource(definition) : unconfiguredPassiveSource(definition)),
       collectCommonCrawlSource(rootHost),
     ]);
     for (const sourceResult of sourceResultsBatch) {
@@ -1068,7 +1255,10 @@ async function discoverPassiveSurface(rootHost, options) {
         if (host && inScopeHost(host, rootHost) && host !== rootHost) addRelated({ host, relation: "public-observation", source: sourceResult.descriptor.name, source_url: sourceResult.descriptor.source_url, detail: "Hôte observé dans une source publique; cela ne prouve pas qu’il soit actuellement actif." });
       }
       for (const host of sourceResult.parsed.hosts || []) {
-        if (inScopeHost(host, rootHost) && host !== rootHost) addRelated({ host, relation: "passive-dns-observation", source: sourceResult.descriptor.name, source_url: sourceResult.descriptor.source_url, detail: "Hôte observé dans une source Passive DNS publique; son activité actuelle n’est pas établie." });
+        if (inScopeHost(host, rootHost) && host !== rootHost) {
+          if (options.include_subdomains && subdomains.length < subdomainLimit && !subdomains.includes(host)) subdomains.push(host);
+          addRelated({ host, relation: "passive-dns-observation", source: sourceResult.descriptor.name, source_url: sourceResult.descriptor.source_url, detail: "Hôte observé dans une source Passive DNS publique; son activité actuelle n’est pas établie." });
+        }
       }
     }
     if (sourceResults.some((result) => result.status === "unavailable")) warnings.push("Une ou plusieurs sources passives complémentaires sont indisponibles; leurs résultats ne sont pas interprétés comme négatifs.");
@@ -1083,22 +1273,23 @@ async function discoverPassiveSurface(rootHost, options) {
     archivedUrls: archivedUrls.slice(0, MAX_PASSIVE_ARCHIVED_URLS),
     registrationEvents: registrationEvents.slice(0, 20),
     warnings: [...new Set(warnings)].slice(0, 12),
+    dnsOperations,
+    certificateOperations,
+    duration_ms: roundMs(perfClock() - startedMs),
   };
 }
 
 async function mapSecondaryTarget(targetUrl) {
+  const startedMs = perfClock();
   let response = null;
   let html = "";
   let finalUrl = targetUrl;
   let error = "";
   try {
-    response = await fetch(targetUrl, {
-      method: "GET",
-      redirect: "follow",
-      headers: { accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", "user-agent": "BlackTracer-Technology-Map/2.5 public-read-only" },
-    });
+    const result = await fetchLimitedText(targetUrl, { timeoutMs: 8000, maxBytes: MAX_PASSIVE_BYTES, accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", userAgent: "BlackTracer-Technology-Map/2.5 public-read-only" });
+    response = result.response;
     finalUrl = response.url || targetUrl;
-    html = await response.text();
+    html = result.text;
   } catch (caught) {
     error = caught instanceof Error ? caught.message : "La cible n'a pas pu être lue.";
   }
@@ -1120,29 +1311,29 @@ async function mapSecondaryTarget(targetUrl) {
     warnings: error ? [error] : [],
     security,
     recovery: { status: "disabled", stack_masked: false, artifacts_checked: 0, signals_recovered: 0, source_maps: 0, confidence: "—", method: "Artefacts publics non activés pour les cartes secondaires.", note: "La carte secondaire reste bornée à la réponse publique.", artifacts: [] },
+    duration_ms: roundMs(perfClock() - startedMs),
   };
 }
 
 async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
+  const performanceReport = createPerformance();
   const targetUrl = normalizeUrl(rawUrl);
   const createdAt = nowIso();
   let response = null;
   let html = "";
   let finalUrl = targetUrl;
   let error = "";
+  const rootFetchStage = startPerformanceStage(performanceReport, "root-fetch");
+  let rootFetchDuration = 0;
   try {
-    response = await fetch(targetUrl, {
-      method: "GET",
-      redirect: "follow",
-      headers: {
-        accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-        "user-agent": "BlackTracer-Technology-Map/2.5 public-read-only",
-      },
-    });
+    const result = await fetchLimitedText(targetUrl, { timeoutMs: 8000, maxBytes: MAX_PASSIVE_BYTES, accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", userAgent: "BlackTracer-Technology-Map/2.5 public-read-only" });
+    response = result.response;
     finalUrl = response.url || targetUrl;
-    html = await response.text();
+    html = result.text;
   } catch (caught) {
     error = caught instanceof Error ? caught.message : "La cible n’a pas pu être lue.";
+  } finally {
+    rootFetchDuration = finishPerformanceStage(rootFetchStage, { status: response?.status || null, request: "GET", target: targetUrl })?.duration_ms || 0;
   }
   const headers = {};
   if (response) for (const [key, value] of response.headers.entries()) headers[key.toLowerCase()] = value;
@@ -1153,24 +1344,38 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
   const portScanEnabled = activeMode && options.port_scan === true && publicProbeHost(safeHost(finalUrl));
   const assetLimit = portScanEnabled ? 10 : MAX_ASSETS;
   const artifactLimit = portScanEnabled ? 5 : MAX_PUBLIC_ARTIFACTS;
+  const surfaceStage = startPerformanceStage(performanceReport, "passive-surface");
+  const surfacePromise = safeHost(finalUrl) ? discoverPassiveSurface(safeHost(finalUrl), options, env) : Promise.resolve(null);
+  const detectionStage = startPerformanceStage(performanceReport, "technology-detection");
   const detection = response ? detectTechnologies(finalUrl, html, headers) : { nodes: [], evidence: [] };
-  const assetScan = response?.ok && options.include_assets ? await scanSameOriginAssets(finalUrl, html, assetLimit) : { assets: [], detection: { nodes: [], evidence: [] } };
+  finishPerformanceStage(detectionStage, { technologies: detection.nodes.length, evidence: detection.evidence.length });
+  const assetStage = startPerformanceStage(performanceReport, "same-origin-assets");
+  const assetScan = response?.ok && options.include_assets ? await scanSameOriginAssets(finalUrl, html, assetLimit) : { assets: [], detection: { nodes: [], evidence: [] }, duration_ms: 0 };
+  finishPerformanceStage(assetStage, { enabled: Boolean(response?.ok && options.include_assets), count: assetScan.assets.length, analyzed: assetScan.assets.filter((asset) => asset.analyzed).length });
   mergeDetection(detection, assetScan.detection);
+  const artifactStage = startPerformanceStage(performanceReport, "public-artifacts");
   const artifactScan = response?.ok && options.include_public_artifacts ? await scanPublicArtifacts(finalUrl, assetScan.assets, artifactLimit) : {
     artifacts: [],
     detection: { nodes: [], evidence: [] },
     recovery: { status: "disabled", stack_masked: false, artifacts_checked: 0, signals_recovered: 0, source_maps: 0, confidence: "—", method: "Option désactivée.", note: "Option désactivée par l’utilisateur.", artifacts: [] },
+    duration_ms: 0,
   };
+  finishPerformanceStage(artifactStage, { enabled: Boolean(response?.ok && options.include_public_artifacts), count: artifactScan.recovery.artifacts_checked });
   mergeDetection(detection, artifactScan.detection);
+  const securityStage = startPerformanceStage(performanceReport, "security-posture");
   const security = buildSecurity(finalUrl, headers, httpStatus || 0, artifactScan.recovery.artifacts);
-  const activeChecks = activeMode && response?.ok ? await runActiveHttpChecks(finalUrl, html, headers, assetScan.assets, artifactScan.recovery.artifacts) : {
+  finishPerformanceStage(securityStage, { findings: security.findings.length, checks: security.checks.length });
+  const activeStage = startPerformanceStage(performanceReport, "active-http-checks");
+  const activeChecks = activeMode && response?.ok ? await runActiveHttpChecks(finalUrl, html, headers, assetScan.assets, artifactScan.recovery.artifacts, { rootFetchDuration, assetsDuration: assetScan.duration_ms, artifactsDuration: artifactScan.duration_ms, headersDuration: 0, tlsDuration: securityStage ? securityStage.startedMs ? roundMs(perfClock() - securityStage.startedMs) : 0 : 0 }) : {
     results: [],
     redirects: [],
     head: null,
     options: null,
     entryPoints: [],
     favicon: { status: null, url: "", size: 0, sha256: "" },
+    duration_ms: 0,
   };
+  finishPerformanceStage(activeStage, { enabled: activeMode && Boolean(response?.ok), methods: activeChecks.results.length, requests: activeRequestCount(activeChecks.results) });
   const targetFindings = [];
   if (status === "complete") targetFindings.push({ level: "info", title: "Carte racine construite", detail: detection.nodes.length + " signal(s) technologique(s) observé(s) depuis la réponse publique." });
   else targetFindings.push({ level: "warning", title: "Lecture de la cible interrompue", detail: error || "La cible n’a pas répondu avec un statut exploitable." });
@@ -1207,14 +1412,15 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
     active_methods: activeChecks.results,
     port_scan: { enabled: portScanEnabled, scope: portScanEnabled ? "2 hôtes maximum · 80/443/8080/8443" : "désactivé", probes: [], open: [] },
     persistence: { memory: true, cache: "best-effort", durable_store: "D1 si le binding est disponible" },
+    performance: performanceReport,
     status,
     progress: 100,
-    sensors: makeSensors(status, options, { page: 1, markup: detection.evidence.length, assets: assetScan.assets.filter((asset) => asset.analyzed).length, signatures: detection.nodes.length, map: 1, subdomains: 0, dns: 0, "target-maps": 1, "public-artifacts": recovery.artifacts_checked, "http-head": activeChecks.head ? 1 : 0, "http-options": activeChecks.options?.status != null ? 1 : 0, redirects: activeChecks.redirects.length, "entry-points": activeChecks.entryPoints.length, favicon: activeChecks.favicon.status >= 200 && activeChecks.favicon.status < 400 ? 1 : 0, "port-scan": 0 }, error),
+    sensors: makeSensors(status, options, { page: 1, markup: detection.evidence.length, assets: assetScan.assets.filter((asset) => asset.analyzed).length, signatures: detection.nodes.length, map: 1, subdomains: 0, dns: 0, "target-maps": 1, "public-artifacts": recovery.artifacts_checked, "http-head": activeChecks.head ? 1 : 0, "http-options": activeChecks.options?.status != null ? 1 : 0, redirects: activeChecks.redirects.length, "entry-points": activeChecks.entryPoints.length, favicon: activeChecks.favicon.status >= 200 && activeChecks.favicon.status < 400 ? 1 : 0, "port-scan": 0, performance: performanceReport.stages.length }, error),
     technologies: detection.nodes,
     evidence: detection.evidence,
     findings: targetFindings,
     warnings,
-    stats: makeStats(detection.nodes, detection.evidence, security, 1, {}, { assets: assetScan.assets.filter((asset) => asset.analyzed).length, artifactsChecked: recovery.artifacts_checked, sourceMaps: recovery.source_maps, activeRequests: activeRequestCount(activeChecks.results), entryPoints: activeChecks.entryPoints.length, redirects: activeChecks.redirects.length, favicon: activeChecks.favicon.status >= 200 && activeChecks.favicon.status < 400 ? 1 : 0 }),
+    stats: makeStats(detection.nodes, detection.evidence, security, 1, {}, { assets: assetScan.assets.filter((asset) => asset.analyzed).length, artifactsChecked: recovery.artifacts_checked, sourceMaps: recovery.source_maps, activeRequests: activeRequestCount(activeChecks.results), entryPoints: activeChecks.entryPoints.length, redirects: activeChecks.redirects.length, favicon: activeChecks.favicon.status >= 200 && activeChecks.favicon.status < 400 ? 1 : 0, performanceMs: 0, performanceFunctions: 0, performanceStages: performanceReport.stages.length }),
     targets: [target],
     subdomains: [],
     related_domains: [],
@@ -1225,7 +1431,8 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
     registration_events: [],
   };
   if (safeHost(finalUrl)) {
-    const surface = await discoverPassiveSurface(safeHost(finalUrl), options);
+    const surface = await surfacePromise;
+    finishPerformanceStage(surfaceStage, { sources: surface.sourceResults.length, subdomains: surface.subdomains.length, dns: surface.dnsRecords.length, related: surface.relatedDomains.length });
     report.subdomains = surface.subdomains;
     report.related_domains = surface.relatedDomains;
     report.dns_records = surface.dnsRecords;
@@ -1236,6 +1443,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
     report.warnings.push(...surface.warnings);
     augmentDnsSecurity(security, surface.dnsRecords, safeHost(finalUrl));
     const mapLimit = portScanEnabled ? 1 : MAX_SECONDARY_MAPS;
+    const mapsStage = startPerformanceStage(performanceReport, "secondary-maps");
     if (surface.subdomains.length && activeMode) {
       const scheme = new URL(finalUrl).protocol || "https:";
       const mappedHosts = surface.subdomains.slice(0, mapLimit);
@@ -1246,9 +1454,12 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
     } else if (surface.subdomains.length) {
       report.findings.push({ level: "info", title: "Sous-domaines passifs découverts", detail: surface.subdomains.length + " nom(s) sont visibles passivement; aucune requête active vers ces hôtes n’a été effectuée.", });
     }
+    finishPerformanceStage(mapsStage, { enabled: Boolean(surface.subdomains.length && activeMode), mapped: Math.max(0, report.targets.length - 1), limit: mapLimit });
     if (surface.relatedDomains.length) report.findings.push({ level: "info", title: "Relations publiques observées", detail: surface.relatedDomains.length + " nom(s) sont associés par certificat ou CNAME; cela ne prouve ni une propriété commune ni un serveur exclusif." });
     if (surface.dnsRecords.length) report.findings.push({ level: "info", title: "DNS public ajouté à la surface", detail: surface.dnsRecords.length + " enregistrement(s) DNS ont été collectés via DNS-over-HTTPS." });
-    const portScan = portScanEnabled ? await scanCommonWebPorts(report.targets) : { status: "disabled", ports: ACTIVE_WEB_PORTS, targets: [], probes: [], open: [] };
+    const portsStage = startPerformanceStage(performanceReport, "web-port-probes");
+    const portScan = portScanEnabled ? await scanCommonWebPorts(report.targets) : { status: "disabled", ports: ACTIVE_WEB_PORTS, targets: [], probes: [], open: [], duration_ms: 0 };
+    finishPerformanceStage(portsStage, { enabled: portScanEnabled, probes: portScan.probes.length, open: portScan.open.length });
     report.port_scan = { enabled: portScanEnabled, scope: portScanEnabled ? "2 hôtes maximum · 80/443/8080/8443" : "désactivé", probes: portScan.probes, open: portScan.open };
     report.targets[0].port_scan = portScan;
     const gatedActiveMethods = activeChecks.results.map((method) => {
@@ -1256,7 +1467,15 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
       if (method.id === "standard-endpoints" && !options.include_public_artifacts) return { ...method, status: "disabled", count: 0, detail: "Option artefacts publics désactivée." };
       return method;
     });
-    report.active_methods = [...gatedActiveMethods, { id: "dns-resolution", status: options.include_dns ? "complete" : "disabled", count: report.dns_records.length, detail: options.include_dns ? report.dns_records.length + " enregistrement(s) observé(s) via DNS-over-HTTPS public." : "Option DNS désactivée." }, { id: "subdomain-http-map", status: activeMode && options.include_subdomains ? "complete" : "disabled", count: activeMode && options.include_subdomains ? Math.max(0, report.targets.length - 1) : 0, detail: activeMode && options.include_subdomains ? Math.max(0, report.targets.length - 1) + " carte(s) secondaire(s) HTTP construite(s) après autorisation." : "Option sous-domaines désactivée ou mode passif." }, { id: "web-port-probe", status: portScanEnabled ? "complete" : "disabled", count: portScan.probes.length, detail: portScanEnabled ? portScan.open.length + " service(s) HTTP(S) répondent sur les ports courants; les statuts 5xx peuvent être générés par un proxy." : "Case de port scan non activée." }];
+    report.active_methods = [...gatedActiveMethods, { id: "dns-resolution", status: options.include_dns ? "complete" : "disabled", count: report.dns_records.length, duration_ms: options.include_dns ? surface.dnsOperations.reduce((sum, item) => sum + (item.duration_ms || 0), 0) : 0, detail: options.include_dns ? report.dns_records.length + " enregistrement(s) observé(s) via DNS-over-HTTPS public." : "Option DNS désactivée." }, { id: "subdomain-http-map", status: activeMode && options.include_subdomains ? "complete" : "disabled", count: activeMode && options.include_subdomains ? Math.max(0, report.targets.length - 1) : 0, duration_ms: activeMode && options.include_subdomains ? report.targets.slice(1).reduce((sum, item) => sum + (item.duration_ms || 0), 0) : 0, detail: activeMode && options.include_subdomains ? Math.max(0, report.targets.length - 1) + " carte(s) secondaire(s) HTTP construite(s) après autorisation." : "Option sous-domaines désactivée ou mode passif." }, { id: "web-port-probe", status: portScanEnabled ? "complete" : "disabled", count: portScan.probes.length, duration_ms: portScan.duration_ms || 0, detail: portScanEnabled ? portScan.open.length + " service(s) HTTP(S) répondent sur les ports courants; les statuts 5xx peuvent être générés par un proxy." : "Case de port scan non activée." }];
+    for (const asset of assetScan.assets) addPerformanceRow(performanceReport, "functions", "asset-fetch:" + asset.path, asset.duration_ms, { kind: "same-origin-asset", status: asset.status, analyzed: asset.analyzed });
+    for (const artifact of recovery.artifacts || []) addPerformanceRow(performanceReport, "functions", "artifact-fetch:" + artifact.path, artifact.duration_ms, { kind: "public-artifact", status: artifact.status, public: artifact.public });
+    for (const source of surface.sourceResults || []) addPerformanceRow(performanceReport, "functions", "passive-source:" + source.id, source.duration_ms, { kind: "passive-source", status: source.status, count: source.count, configured: source.configured !== false });
+    for (const operation of surface.certificateOperations || []) addPerformanceRow(performanceReport, "functions", operation.id, operation.duration_ms, { kind: "certificate-transparency", status: operation.status, count: operation.count });
+    for (const operation of surface.dnsOperations || []) addPerformanceRow(performanceReport, "functions", operation.id, operation.duration_ms, { kind: "dns-query", status: operation.status, count: operation.count });
+    for (const targetItem of report.targets.slice(1)) addPerformanceRow(performanceReport, "functions", "secondary-map:" + targetItem.target_host, targetItem.duration_ms, { kind: "secondary-target", status: targetItem.status, http_status: targetItem.http_status });
+    for (const probe of portScan.probes || []) addPerformanceRow(performanceReport, "functions", "web-port-probe:" + probe.host + ":" + probe.port, probe.duration_ms, { kind: "web-port-probe", state: probe.state, http_status: probe.http_status });
+    for (const method of report.active_methods) addPerformanceRow(performanceReport, "functions", "active-method:" + method.id, method.duration_ms, { kind: "active-method", status: method.status, count: method.count });
     if (portScan.open.length) report.findings.push({ level: "info", title: "Services web répondant sur des ports courants", detail: portScan.open.length + " réponse(s) HTTP(S) observée(s); un port ouvert n’est pas une vulnérabilité en soi." });
     const allTargets = report.targets;
     const allNodes = allTargets.flatMap((item) => item.technologies || []);
@@ -1271,6 +1490,10 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
       favicon: activeChecks.favicon.status >= 200 && activeChecks.favicon.status < 400 ? 1 : 0,
       portProbes: portScan.probes.length,
       openPorts: portScan.open.length,
+      performanceFunctions: performanceReport.functions.length,
+      performanceStages: performanceReport.stages.length,
+      configuredSources: report.source_results.filter((item) => item.configured !== false).length,
+      resultsReturned: allNodes.length + allEvidence.length + report.subdomains.length + report.related_domains.length + report.dns_records.length + report.archived_urls.length + report.registration_events.length + report.port_scan.open.length,
     });
     for (const sensor of report.sensors) {
       if (sensor.source_id === "assets") {
@@ -1304,6 +1527,10 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
         sensor.count = portScan.open.length;
         sensor.note = portScanEnabled ? portScan.open.length + " service(s) HTTP(S) répondant(s) sur les ports web courants." : "Option désactivée; aucun port sondé.";
       }
+      if (sensor.source_id === "performance") {
+        sensor.count = performanceReport.functions.length;
+        sensor.note = performanceReport.functions.length + " fonction(s) instrumentée(s); le temps total sera finalisé après la persistance.";
+      }
       if (sensor.source_id === "http-head") sensor.note = sensor.count + " réponse(s) HEAD sans corps téléchargé.";
       if (sensor.source_id === "http-options") sensor.note = sensor.count + " réponse(s) OPTIONS; Allow/CORS observés.";
       if (sensor.source_id === "redirects") sensor.note = sensor.count + " hop(s) de redirection vérifié(s).";
@@ -1311,7 +1538,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
       if (sensor.source_id === "favicon") sensor.note = sensor.count ? "Empreinte favicon calculée sans conserver le fichier." : "Favicon non accessible.";
     }
   }
-  JOBS.set(jobId, report);
+  const persistenceStage = startPerformanceStage(performanceReport, "persistence");
   const cached = await cacheReport(report);
   const d1Expected = Boolean(env?.DB?.prepare);
   report.persistence = {
@@ -1321,7 +1548,21 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null) {
   };
   const durable = await saveD1Report(report, env);
   if (d1Expected && !durable) report.persistence.durable_store = "Binding D1 indisponible; repli par jeton";
+  finishPerformanceStage(persistenceStage, { cache: cached ? "edge" : "best-effort", d1: durable ? "saved" : "unavailable" });
+  finalizePerformance(performanceReport);
+  report.stats.performance_ms = performanceReport.total_ms;
+  report.stats.performance_functions = performanceReport.functions.length;
+  report.stats.performance_stages = performanceReport.stages.length;
+  report.stats.slowest_operation_ms = performanceReport.slowest_operation?.duration_ms || 0;
+  for (const sensor of report.sensors || []) {
+    if (sensor.source_id === "performance") {
+      sensor.count = performanceReport.functions.length;
+      sensor.note = performanceReport.total_ms + " ms total; chaque opération expose duration_ms dans le rapport.";
+    }
+  }
+  JOBS.set(jobId, report);
   await cacheReport(report);
+  await saveD1Report(report, env);
   return report;
 }
 
@@ -1342,6 +1583,8 @@ function exportCsv(report) {
   for (const event of report.registration_events || []) rows.push(["rdap-event", report.target_url, event.action, event.date, "registration", event.source, "public metadata"]);
   for (const probe of report.port_scan?.probes || []) rows.push(["port-service", probe.target_url, probe.host, probe.port + "/" + probe.scheme, "service", probe.service || "unknown", probe.state + " · " + (probe.reachability || "unknown") + (probe.http_status ? " · HTTP " + probe.http_status : "")]);
   for (const method of report.active_methods || []) rows.push(["active-method", report.target_url, method.id, method.status, "recon", "BlackTracer", method.detail]);
+  for (const stage of report.performance?.stages || []) rows.push(["performance-stage", report.target_url, stage.id, stage.duration_ms + " ms", "timing", "BlackTracer", JSON.stringify(stage)]);
+  for (const operation of report.performance?.functions || []) rows.push(["performance-function", report.target_url, operation.id, operation.duration_ms + " ms", "timing", "BlackTracer", JSON.stringify(operation)]);
   for (const target of report.targets || []) for (const finding of target.security?.findings || []) rows.push(["security", target.target_url, finding.title, finding.severity, finding.level, finding.method, finding.detail]);
   return rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
 }
@@ -1349,7 +1592,7 @@ function exportCsv(report) {
 async function handleApi(request, url, env) {
   const pathname = url.pathname;
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type" } });
-  if (pathname === "/api/config" && request.method === "GET") return jsonResponse(CONFIG);
+  if (pathname === "/api/config" && request.method === "GET") return jsonResponse(configForEnv(env));
   if (pathname === "/api/technology/demo" && request.method === "GET") return jsonResponse(DEMO_REPORT);
   if (pathname === "/api/technology/jobs" && request.method === "POST") {
     let payload;
