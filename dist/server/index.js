@@ -52,7 +52,8 @@ const DEFAULT_HISTORY_TTL_DAYS = 30;
 const DEFAULT_RATE_LIMIT_PER_MINUTE = 8;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_RATE_BUCKETS = 5000;
-const PASSWORD_ITERATIONS = 120000;
+// Cloudflare Workers WebCrypto rejects PBKDF2 values above 100000.
+const PASSWORD_ITERATIONS = 100000;
 const DNS_RECORD_TYPES = ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA"];
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
