@@ -422,7 +422,7 @@ async function resolveActor(request, env) {
   const base = requestActor(request);
   const session = await readSessionActor(request, env);
   if (session) return { ...base, ...session, key: `${session.ownerId}|${base.ip}` };
-  if (base.ownerId) return { ...base, authenticated: true, authSource: "platform" };
+  if (base.ownerId) return { ...base, authenticated: true, role: roleForEmail(base.email, env), authSource: "platform" };
   return base;
 }
 
