@@ -410,7 +410,9 @@ async function readSessionActor(request, env) {
     const tokenHash = await sha256Text(token);
     const row = await env.DB.prepare("SELECT s.user_id, s.expires_at, u.email, u.display_name, u.role FROM blacktracer_sessions s JOIN blacktracer_users u ON u.user_id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0 LIMIT 1").bind(tokenHash, Date.now()).first();
     if (!row) return null;
-    return { ownerId: row.user_id, userId: row.user_id, email: row.email, displayName: row.display_name, role: row.role || "client", authenticated: true, authSource: "session" };
+    const effectiveRole = roleForEmail(row.email, env);
+    if (effectiveRole !== (row.role || "client")) await env.DB.prepare("UPDATE blacktracer_users SET role = ? WHERE user_id = ?").bind(effectiveRole, row.user_id).run();
+    return { ownerId: row.user_id, userId: row.user_id, email: row.email, displayName: row.display_name, role: effectiveRole, authenticated: true, authSource: "session" };
   } catch {
     return null;
   }
@@ -2690,9 +2692,10 @@ async function handleApi(request, url, env) {
       const row = await env.DB.prepare("SELECT * FROM blacktracer_users WHERE email = ? LIMIT 1").bind(email).first();
       const candidate = row ? await passwordHash(password, row.password_salt) : "invalid";
       if (!row || row.disabled || !constantTimeEqual(candidate, row.password_hash)) return jsonResponse({ error: "Identifiants invalides." }, 401);
-      await env.DB.prepare("UPDATE blacktracer_users SET last_login_at = ? WHERE user_id = ?").bind(nowIso(), row.user_id).run();
+      const effectiveRole = roleForEmail(row.email, env);
+      await env.DB.prepare("UPDATE blacktracer_users SET role = ?, last_login_at = ? WHERE user_id = ?").bind(effectiveRole, nowIso(), row.user_id).run();
       const session = await createSession(row.user_id, request, env);
-      return jsonResponse({ signed_in: true, user: { id: row.user_id, email: row.email, name: row.display_name, role: row.role, source: "session" } }, 200, { "set-cookie": session.cookie });
+      return jsonResponse({ signed_in: true, user: { id: row.user_id, email: row.email, name: row.display_name, role: effectiveRole, source: "session" } }, 200, { "set-cookie": session.cookie });
     } catch (error) {
       return jsonResponse({ error: error instanceof Error ? error.message : "Connexion indisponible." }, 503);
     }
