@@ -58,6 +58,8 @@ Variables opérationnelles disponibles côté Site :
 BLACKTRACER_HISTORY_TTL_DAYS=30
 BLACKTRACER_RATE_LIMIT_PER_MINUTE=8
 BLACKTRACER_REQUIRE_AUTH=1
+BLACKTRACER_ADMIN_EMAILS=admin@example.com
+BLACKTRACER_DEVELOPER_EMAILS=dev@example.com
 BLACKTRACER_WRITE_KEY=<secret optionnel pour les écritures API>
 BLACKTRACER_WEBHOOK_URL=https://webhook.example/blacktracer
 BLACKTRACER_WEBHOOK_SECRET=<secret HMAC>
@@ -66,6 +68,12 @@ BLACKTRACER_AGENT_TOKEN=<secret partagé avec l’agent local>
 ```
 
 Les valeurs de production doivent être saisies avec le gestionnaire d’environnement Sites et marquées secrètes. Ne pas les mettre dans le dépôt, le bundle JavaScript ou un ticket.
+
+## Espaces et rôles
+
+La page d’accueil propose la connexion et l’inscription. Chaque nouveau compte devient `client` par défaut. Les adresses listées dans `BLACKTRACER_ADMIN_EMAILS` ou `BLACKTRACER_DEVELOPER_EMAILS` reçoivent respectivement l’espace `admin` ou `dev` à l’inscription et à la prochaine connexion. Les comptes admin peuvent consulter les utilisateurs et les compteurs de la plateforme; l’espace dev expose uniquement les méthodes, sources et contrôles, jamais les secrets.
+
+Les rapports, exports, analyses IA, historiques, surveillances et jobs agent sont liés à la session du compte. Un identifiant navigateur ne constitue plus une preuve d’identité lorsque l’authentification est exigée.
 
 `BLACKTRACER_SECURITYTRAILS_HISTORY=1` active les routes historiques A/AAAA inspirées des fonctions `st_dns_history`. Cette option ajoute jusqu’à trois requêtes historiques par passe selon `SECURITYTRAILS_HISTORY_TYPES`; elle reste désactivée par défaut pour éviter de consommer le quota API sans décision explicite.
 

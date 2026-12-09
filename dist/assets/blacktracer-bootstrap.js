@@ -38,7 +38,8 @@ try {
   });
   const fixedSource = source
     .replaceAll("children:t.performance?", "children:t?.performance?")
-    .replaceAll("t.performance?.", "t?.performance?.");
+    .replaceAll("t.performance?.", "t?.performance?.")
+    .replace(/(?<!\?)\bt\.performance\b/g, "t?.performance");
   const bundle = document.createElement("script");
   bundle.type = "text/javascript";
   bundle.src = URL.createObjectURL(new Blob([fixedSource], { type: "text/javascript" }));
@@ -46,11 +47,11 @@ try {
     URL.revokeObjectURL(bundle.src);
     const ai = document.createElement("script");
     ai.type = "module";
-    ai.src = "/assets/blacktracer-ai.js?v=26";
+    ai.src = "/assets/blacktracer-ai.js?v=27";
     ai.onload = () => {
       const workspace = document.createElement("script");
       workspace.type = "module";
-      workspace.src = "/assets/blacktracer-workspace.js?v=26";
+      workspace.src = "/assets/blacktracer-workspace.js?v=27";
       document.head.appendChild(workspace);
     };
     document.head.appendChild(ai);

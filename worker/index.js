@@ -28,8 +28,10 @@ const CONFIG = { ...CONFIG_SOURCE, active_methods: ACTIVE_METHOD_CATALOG };
 const DEMO_REPORT = { ...__DEMO_REPORT__, method_catalog: ACTIVE_METHOD_CATALOG };
 
 const JOBS = new Map();
+const JOB_OWNERS = new Map();
 const AI_RESULTS = new Map();
 const RATE_BUCKETS = new Map();
+const PUBLIC_DNS_CACHE = new Map();
 let D1_SCHEMA_PROMISE = null;
 const MAX_PASSIVE_BYTES = 2_000_000;
 const MAX_PASSIVE_SUBDOMAINS = 50;
@@ -48,11 +50,19 @@ const MAX_WATCHLIST_ROWS = 25;
 const MAX_AGENT_RESULT_BYTES = 1_500_000;
 const DEFAULT_HISTORY_TTL_DAYS = 30;
 const DEFAULT_RATE_LIMIT_PER_MINUTE = 8;
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_RATE_BUCKETS = 5000;
+const PASSWORD_ITERATIONS = 120000;
 const DNS_RECORD_TYPES = ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA"];
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
+  "strict-transport-security": "max-age=31536000; includeSubDomains",
+  "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+  "x-frame-options": "DENY",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "permissions-policy": "camera=(), microphone=(), geolocation=()",
   "access-control-allow-origin": "*",
   "access-control-expose-headers": "Retry-After",
 };
@@ -126,25 +136,6 @@ function decodeBase64(value) {
   return bytes;
 }
 
-function encodeJobToken(value) {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function decodeJobToken(value) {
-  try {
-    const normalized = value.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((value.length + 3) % 4);
-    const binary = atob(normalized);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    return null;
-  }
-}
-
 function jsonResponse(value, status = 200, extraHeaders = {}) {
   const headers = new Headers(JSON_HEADERS);
   for (const [key, valueItem] of Object.entries(extraHeaders)) {
@@ -158,6 +149,11 @@ function textResponse(value, status = 200, contentType = "text/plain; charset=ut
     "content-type": contentType,
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
+    "strict-transport-security": "max-age=31536000; includeSubDomains",
+    "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+    "x-frame-options": "DENY",
+    "referrer-policy": "strict-origin-when-cross-origin",
+    "permissions-policy": "camera=(), microphone=(), geolocation=()",
   });
   for (const [key, valueItem] of Object.entries(extraHeaders)) {
     headers.set(key, valueItem);
@@ -176,6 +172,11 @@ async function staticResponse(pathname) {
       "content-type": file.contentType,
       "cache-control": requested === "/index.html" ? "no-cache" : "public, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
+      "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+      "x-frame-options": "DENY",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=()",
     },
   });
 }
@@ -186,6 +187,7 @@ function normalizeUrl(value) {
   const parsed = new URL(candidate);
   if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("Seuls HTTP et HTTPS sont acceptés.");
   if (parsed.username || parsed.password) throw new Error("Les identifiants dans l’URL sont refusés.");
+  if (isPrivateHostLiteral(parsed.hostname)) throw new Error("Les cibles locales, privées ou réservées sont refusées.");
   parsed.hash = "";
   return parsed.toString();
 }
@@ -196,6 +198,125 @@ function safeHost(url) {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function normalizedHost(value) {
+  return String(value || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+}
+
+function parseIpv4(value) {
+  const host = normalizedHost(value);
+  if (/^\d+$/.test(host)) {
+    const number = Number(host);
+    if (Number.isSafeInteger(number) && number >= 0 && number <= 0xffffffff) return [(number >>> 24) & 255, (number >>> 16) & 255, (number >>> 8) & 255, number & 255];
+  }
+  const parts = host.split(".");
+  const parsed = parts.map((part) => /^0x[0-9a-f]+$/i.test(part) ? Number.parseInt(part, 16) : /^\d+$/.test(part) ? Number(part) : NaN);
+  if (parsed.some((part) => !Number.isInteger(part) || part < 0)) return null;
+  if (parts.length === 4 && parsed.every((part) => part <= 255)) return parsed;
+  if (parts.length === 3 && parsed[0] <= 255 && parsed[1] <= 255 && parsed[2] <= 0xffff) return [parsed[0], parsed[1], (parsed[2] >>> 8) & 255, parsed[2] & 255];
+  if (parts.length === 2 && parsed[0] <= 255 && parsed[1] <= 0xffffff) return [parsed[0], (parsed[1] >>> 16) & 255, (parsed[1] >>> 8) & 255, parsed[1] & 255];
+  return null;
+}
+
+function parseIpv6(value) {
+  const host = normalizedHost(value);
+  if (!host.includes(":")) return null;
+  const halves = host.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean).map((part) => Number.parseInt(part, 16)) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean).map((part) => Number.parseInt(part, 16)) : [];
+  if ([...left, ...right].some((part) => !Number.isInteger(part) || part < 0 || part > 0xffff)) return null;
+  if (halves.length === 1 && left.length !== 8) return null;
+  if (halves.length === 2 && left.length + right.length >= 8) return null;
+  return halves.length === 2 ? [...left, ...Array(8 - left.length - right.length).fill(0), ...right] : left;
+}
+
+function isPrivateHostLiteral(value) {
+  const host = normalizedHost(value);
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host === "metadata.google.internal") return true;
+  const ipv4 = parseIpv4(host);
+  if (ipv4) {
+    const [a, b] = ipv4;
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && [0, 168].includes(b)) || (a === 198 && (b === 18 || b === 19 || b === 51)) || (a === 203 && b === 0) || a >= 224;
+  }
+  if (host.includes(":")) {
+    const groups = parseIpv6(host);
+    if (!groups) return true;
+    const first = groups[0];
+    if (groups.every((part) => part === 0) || (groups.slice(0, 7).every((part) => part === 0) && groups[7] === 1)) return true;
+    if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00 || (first === 0x2001 && groups[1] === 0x0db8)) return true;
+    if (groups.slice(0, 5).every((part) => part === 0) && groups[5] === 0xffff) {
+      const mapped = [(groups[6] >>> 8) & 255, groups[6] & 255, (groups[7] >>> 8) & 255, groups[7] & 255];
+      if (isPrivateHostLiteral(mapped.join("."))) return true;
+    }
+  }
+  return false;
+}
+
+function randomBytes(size = 32) {
+  const bytes = new Uint8Array(size);
+  globalThis.crypto.getRandomValues(bytes);
+  return bytes;
+}
+
+function base64Url(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function sha256Text(value) {
+  return sha256Hex(new TextEncoder().encode(String(value || "")));
+}
+
+async function passwordHash(password, salt) {
+  if (!globalThis.crypto?.subtle) throw new Error("Le moteur cryptographique n’est pas disponible.");
+  const key = await globalThis.crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await globalThis.crypto.subtle.deriveBits({ name: "PBKDF2", salt: new TextEncoder().encode(salt), iterations: PASSWORD_ITERATIONS, hash: "SHA-256" }, key, 256);
+  return sha256Hex(new Uint8Array(bits));
+}
+
+function constantTimeEqual(left, right) {
+  const a = String(left || "");
+  const b = String(right || "");
+  let result = a.length ^ b.length;
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) result |= (a.charCodeAt(index) || 0) ^ (b.charCodeAt(index) || 0);
+  return result === 0;
+}
+
+function cookieValue(request, name) {
+  const cookieHeader = String(request.headers.get("cookie") || "");
+  for (const item of cookieHeader.split(";")) {
+    const [key, ...rest] = item.trim().split("=");
+    if (key === name) return rest.join("=");
+  }
+  return "";
+}
+
+function sessionCookie(request, token, maxAge = SESSION_TTL_MS / 1000) {
+  const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
+  return `blacktracer_session=${token}; Max-Age=${Math.max(0, Math.floor(maxAge))}; Path=/; HttpOnly; SameSite=Lax${secure}`;
+}
+
+function clearSessionCookie(request) {
+  return sessionCookie(request, "", 0);
+}
+
+function normalizedEmail(value) {
+  return String(value || "").trim().toLowerCase().slice(0, 254);
+}
+
+function envEmailList(value) {
+  return new Set(String(value || "").split(",").map((item) => normalizedEmail(item)).filter(Boolean));
+}
+
+function roleForEmail(email, env) {
+  const normalized = normalizedEmail(email);
+  if (envEmailList(env?.BLACKTRACER_ADMIN_EMAILS).has(normalized)) return "admin";
+  if (envEmailList(env?.BLACKTRACER_DEVELOPER_EMAILS).has(normalized)) return "developer";
+  return "client";
 }
 
 function randomId(prefix) {
@@ -212,8 +333,8 @@ function requestActor(request) {
   const ownerId = String(request.headers.get("oai-authenticated-user-id") || "").trim();
   const email = String(request.headers.get("oai-authenticated-user-email") || "").trim();
   const clientId = String(request.headers.get("x-blacktracer-client") || "").trim().slice(0, 160);
-  const ip = String(request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "anonymous").split(",")[0].trim().slice(0, 120);
-  return { ownerId, email, clientId, ip, key: `${ownerId || clientId || "anonymous"}|${ip}` };
+  const ip = String(request.headers.get("cf-connecting-ip") || "anonymous").split(",")[0].trim().slice(0, 120);
+  return { ownerId, email, clientId, ip, authenticated: Boolean(ownerId), role: ownerId ? "client" : "anonymous", key: `${ownerId || "anonymous"}|${ip}` };
 }
 
 function agentTokenMatches(request, env) {
@@ -224,10 +345,10 @@ function agentTokenMatches(request, env) {
 
 function accessFailure(request, env, actor, options = {}) {
   if (options.agent && !agentTokenMatches(request, env)) return jsonResponse({ error: "Agent non authentifié." }, 401);
-  if (env?.BLACKTRACER_REQUIRE_AUTH === "1" && !actor.ownerId && !agentTokenMatches(request, env)) {
-    return jsonResponse({ error: "Connexion requise pour cette opération." }, 401, { "www-authenticate": "ChatGPT" });
+  if (env?.BLACKTRACER_REQUIRE_AUTH === "1" && !actor.authenticated && !agentTokenMatches(request, env)) {
+    return jsonResponse({ error: "Connexion requise pour cette opération.", code: "AUTH_REQUIRED" }, 401, { "www-authenticate": "Session" });
   }
-  if (options.write && env?.BLACKTRACER_WRITE_KEY && !actor.ownerId && !agentTokenMatches(request, env)) {
+  if (options.write && env?.BLACKTRACER_WRITE_KEY && !actor.authenticated && !agentTokenMatches(request, env)) {
     const supplied = String(request.headers.get("x-blacktracer-key") || "");
     if (!supplied || supplied !== String(env.BLACKTRACER_WRITE_KEY)) return jsonResponse({ error: "Autorisation d’écriture requise." }, 403);
   }
@@ -236,9 +357,13 @@ function accessFailure(request, env, actor, options = {}) {
 
 function rateLimitFailure(request, actor, env, bucket = "scan") {
   const limit = Math.max(1, Math.min(Number(env?.BLACKTRACER_RATE_LIMIT_PER_MINUTE) || DEFAULT_RATE_LIMIT_PER_MINUTE, 60));
-  const key = bucket + "|" + actor.key;
+  const key = bucket + "|" + (actor?.authenticated ? actor.key : `anonymous|${actor?.ip || "unknown"}`);
   const now = Date.now();
   const windowMs = 60_000;
+  if (RATE_BUCKETS.size >= MAX_RATE_BUCKETS && !RATE_BUCKETS.has(key)) {
+    const oldest = RATE_BUCKETS.keys().next().value;
+    if (oldest) RATE_BUCKETS.delete(oldest);
+  }
   const previous = RATE_BUCKETS.get(key) || [];
   const recent = previous.filter((timestamp) => now - timestamp < windowMs);
   if (recent.length >= limit) {
@@ -264,6 +389,10 @@ async function ensureD1Schema(env) {
         `CREATE TABLE IF NOT EXISTS blacktracer_alerts (alert_id TEXT PRIMARY KEY, watch_id TEXT NOT NULL, job_id TEXT, kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, delivered_at TEXT)`,
         `CREATE TABLE IF NOT EXISTS blacktracer_agent_jobs (agent_job_id TEXT PRIMARY KEY, owner_id TEXT, client_id TEXT, target_host TEXT NOT NULL, options_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
         `CREATE INDEX IF NOT EXISTS idx_blacktracer_agent_jobs_status ON blacktracer_agent_jobs (status, created_at)`,
+        `CREATE TABLE IF NOT EXISTS blacktracer_users (user_id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'client', disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_login_at TEXT)`,
+        `CREATE INDEX IF NOT EXISTS idx_blacktracer_users_role ON blacktracer_users (role, created_at)`,
+        `CREATE TABLE IF NOT EXISTS blacktracer_sessions (session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
+        `CREATE INDEX IF NOT EXISTS idx_blacktracer_sessions_expiry ON blacktracer_sessions (expires_at)`,
       ];
       for (const statement of statements) await env.DB.prepare(statement).run();
       return true;
@@ -272,6 +401,56 @@ async function ensureD1Schema(env) {
   const ready = await D1_SCHEMA_PROMISE;
   if (!ready) D1_SCHEMA_PROMISE = null;
   return ready;
+}
+
+async function readSessionActor(request, env) {
+  const token = cookieValue(request, "blacktracer_session");
+  if (!token || !env?.DB?.prepare || !(await ensureD1Schema(env))) return null;
+  try {
+    const tokenHash = await sha256Text(token);
+    const row = await env.DB.prepare("SELECT s.user_id, s.expires_at, u.email, u.display_name, u.role FROM blacktracer_sessions s JOIN blacktracer_users u ON u.user_id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0 LIMIT 1").bind(tokenHash, Date.now()).first();
+    if (!row) return null;
+    return { ownerId: row.user_id, userId: row.user_id, email: row.email, displayName: row.display_name, role: row.role || "client", authenticated: true, authSource: "session" };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveActor(request, env) {
+  const base = requestActor(request);
+  const session = await readSessionActor(request, env);
+  if (session) return { ...base, ...session, key: `${session.ownerId}|${base.ip}` };
+  if (base.ownerId) return { ...base, authenticated: true, authSource: "platform" };
+  return base;
+}
+
+function roleFailure(actor, roles) {
+  if (!actor?.authenticated) return jsonResponse({ error: "Connexion requise.", code: "AUTH_REQUIRED" }, 401, { "www-authenticate": "Session" });
+  if (!roles.includes(actor.role)) return jsonResponse({ error: "Espace non autorisé pour ce rôle.", code: "ROLE_REQUIRED", required_roles: roles }, 403);
+  return null;
+}
+
+function authUserDto(actor) {
+  if (!actor?.authenticated) return null;
+  return { id: actor.ownerId || actor.userId || "platform-user", email: actor.email || "", name: actor.displayName || actor.email || "Utilisateur", role: actor.role || "client", source: actor.authSource || "platform" };
+}
+
+async function createSession(userId, request, env) {
+  if (!(await ensureD1Schema(env))) throw new Error("Le stockage des comptes est indisponible.");
+  const token = base64Url(randomBytes(32));
+  const sessionId = randomId("session");
+  const createdAt = nowIso();
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  const tokenHash = await sha256Text(token);
+  await env.DB.prepare("INSERT INTO blacktracer_sessions (session_id, user_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)").bind(sessionId, userId, tokenHash, createdAt, expiresAt).run();
+  return { token, expiresAt, cookie: sessionCookie(request, token) };
+}
+
+function validateCredentials(email, password) {
+  const normalized = normalizedEmail(email);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) return "Adresse e-mail invalide.";
+  if (String(password || "").length < 12) return "Le mot de passe doit contenir au moins 12 caractères.";
+  return "";
 }
 
 function reportFingerprint(report) {
@@ -377,7 +556,7 @@ async function cacheReport(report) {
     const cache = globalThis.caches?.default;
     if (!cache || !report?.job_id) return false;
     await cache.put(cacheKey(report.job_id), new Response(JSON.stringify(report), {
-      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=86400" },
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store", "x-content-type-options": "nosniff" },
     }));
     return true;
   } catch {
@@ -438,7 +617,7 @@ async function readHistoryReport(jobId, env) {
 }
 
 async function readHistoryRows(env, actor, limit = MAX_HISTORY_ROWS) {
-  if (!env?.DB?.prepare || (!actor?.ownerId && !actor?.clientId)) return [];
+  if (!env?.DB?.prepare || !actor?.authenticated || (!actor?.ownerId && !actor?.clientId)) return [];
   try {
     if (!(await ensureD1Schema(env))) return [];
     const bounded = Math.max(1, Math.min(Number(limit) || MAX_HISTORY_ROWS, MAX_HISTORY_ROWS));
@@ -452,7 +631,7 @@ async function readHistoryRows(env, actor, limit = MAX_HISTORY_ROWS) {
 }
 
 async function readWatchlistRows(env, actor) {
-  if (!env?.DB?.prepare || (!actor?.ownerId && !actor?.clientId)) return [];
+  if (!env?.DB?.prepare || !actor?.authenticated || (!actor?.ownerId && !actor?.clientId)) return [];
   try {
     if (!(await ensureD1Schema(env))) return [];
     const column = actor.ownerId ? "owner_id" : "client_id";
@@ -476,6 +655,7 @@ async function readWatchlistRow(watchId, env) {
 
 function watchMatchesActor(watch, actor, request, env) {
   if (agentTokenMatches(request, env)) return true;
+  if (!actor?.authenticated) return false;
   if (watch?.owner_id) return Boolean(actor?.ownerId && actor.ownerId === watch.owner_id);
   return Boolean(actor?.clientId && watch?.client_id && actor.clientId === watch.client_id);
 }
@@ -500,16 +680,15 @@ async function fetchLimitedText(sourceUrl, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(sourceUrl, {
+    const response = await fetchWithPublicRedirects(sourceUrl, {
       method: options.method || "GET",
-      redirect: "follow",
       signal: controller.signal,
       headers: {
         accept: options.accept || "text/plain,text/html,application/javascript,text/css,application/json;q=0.9,*/*;q=0.1",
         "user-agent": options.userAgent || "BlackTracer-Technology-Map/2.5 authorized-public-read",
         ...(options.headers || {}),
       },
-    });
+    }, { userControlled: options.userControlled === true, maxHops: MAX_REDIRECT_HOPS });
     const contentLength = Number(response.headers.get("content-length") || 0);
     if (contentLength && contentLength > maxBytes) throw new Error("Réponse publique trop volumineuse");
     const text = await response.text();
@@ -527,16 +706,15 @@ async function fetchLimitedBytes(sourceUrl, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(sourceUrl, {
+    const response = await fetchWithPublicRedirects(sourceUrl, {
       method: options.method || "GET",
-      redirect: options.redirect || "follow",
       signal: controller.signal,
       headers: {
         accept: options.accept || "*/*",
         "user-agent": options.userAgent || "BlackTracer-Technology-Map/2.5 authorized-public-read",
         ...(options.headers || {}),
       },
-    });
+    }, { userControlled: options.userControlled === true, maxHops: MAX_REDIRECT_HOPS });
     const contentLength = Number(response.headers.get("content-length") || 0);
     if (contentLength && contentLength > maxBytes) throw new Error("Réponse publique trop volumineuse");
     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -553,6 +731,7 @@ async function requestMetadata(sourceUrl, method, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    if (options.userControlled === true) await assertPublicTarget(sourceUrl, { resolveDns: true, timeoutMs: timeoutMs });
     const response = await fetch(sourceUrl, {
       method,
       redirect: options.redirect || "manual",
@@ -569,6 +748,58 @@ async function requestMetadata(sourceUrl, method, options = {}) {
   }
 }
 
+async function resolvePublicHost(host, timeoutMs = 3000) {
+  const normalized = normalizedHost(host);
+  if (isPrivateHostLiteral(normalized)) throw new Error("La cible résout vers une adresse locale, privée ou réservée.");
+  if (parseIpv4(normalized) || normalized.includes(":")) return;
+  const cachedUntil = PUBLIC_DNS_CACHE.get(normalized) || 0;
+  if (cachedUntil > Date.now()) return;
+  const types = ["A", "AAAA"];
+  const answers = await Promise.allSettled(types.map(async (type) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(normalized)}&type=${type}`, { headers: { accept: "application/dns-json" }, signal: controller.signal });
+      if (!response.ok) return [];
+      const payload = await response.json();
+      return (Array.isArray(payload?.Answer) ? payload.Answer : []).filter((item) => item.type === (type === "A" ? 1 : 28)).map((item) => String(item.data || "").replace(/^"|"$/g, "").replace(/\.$/, ""));
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+  const addresses = answers.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+  if (!addresses.length) throw new Error("La cible ne possède pas de résolution DNS publique exploitable.");
+  if (addresses.some((address) => isPrivateHostLiteral(address))) throw new Error("La cible résout vers une adresse locale, privée ou réservée.");
+  PUBLIC_DNS_CACHE.set(normalized, Date.now() + 60_000);
+  if (PUBLIC_DNS_CACHE.size > 2000) PUBLIC_DNS_CACHE.delete(PUBLIC_DNS_CACHE.keys().next().value);
+}
+
+async function assertPublicTarget(sourceUrl, options = {}) {
+  const parsed = new URL(sourceUrl);
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error("URL publique HTTP(S) invalide.");
+  if (isPrivateHostLiteral(parsed.hostname)) throw new Error("Les cibles locales, privées ou réservées sont refusées.");
+  if (options.resolveDns !== false) await resolvePublicHost(parsed.hostname, Number(options.timeoutMs) || 3000);
+  return parsed;
+}
+
+async function fetchWithPublicRedirects(sourceUrl, init, options = {}) {
+  let current = sourceUrl;
+  const maxHops = Math.max(0, Math.min(Number(options.maxHops) || MAX_REDIRECT_HOPS, MAX_REDIRECT_HOPS));
+  for (let hop = 0; hop <= maxHops; hop += 1) {
+    if (options.userControlled === true) await assertPublicTarget(current, { resolveDns: true, timeoutMs: 2500 });
+    const response = await fetch(current, { ...init, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    if (!location) return response;
+    if (hop >= maxHops) throw new Error("Trop de redirections publiques.");
+    const next = new URL(location, current);
+    next.hash = "";
+    if (!["http:", "https:"].includes(next.protocol) || next.username || next.password) throw new Error("Redirection non sûre refusée.");
+    current = next.toString();
+  }
+  throw new Error("Chaîne de redirections non sûre.");
+}
+
 async function traceRedirects(startUrl) {
   const startedMs = perfClock();
   const chain = [];
@@ -577,7 +808,7 @@ async function traceRedirects(startUrl) {
   let firstHead = null;
   for (let index = 0; index < MAX_REDIRECT_HOPS; index += 1) {
     try {
-      const meta = await requestMetadata(current, "HEAD", { timeoutMs: 5000, redirect: "manual" });
+      const meta = await requestMetadata(current, "HEAD", { timeoutMs: 5000, redirect: "manual", userControlled: true });
       const status = meta.response.status;
       const location = meta.headers.location || "";
       if (!firstHead) firstHead = { status, headers: meta.headers, url: current, duration_ms: meta.duration_ms };
@@ -664,7 +895,7 @@ async function scanFavicon(pageUrl) {
   const startedMs = perfClock();
   const faviconUrl = new URL("/favicon.ico", pageUrl).toString();
   try {
-    const result = await fetchLimitedBytes(faviconUrl, { timeoutMs: 5000, maxBytes: 256_000, accept: "image/ico,image/png,image/svg+xml,*/*;q=0.1" });
+    const result = await fetchLimitedBytes(faviconUrl, { timeoutMs: 5000, maxBytes: 256_000, accept: "image/ico,image/png,image/svg+xml,*/*;q=0.1", userControlled: true });
     return {
       url: faviconUrl,
       status: result.response.status,
@@ -684,7 +915,7 @@ async function runActiveHttpChecks(pageUrl, html, headers, assets, artifacts, ti
     traceRedirects(pageUrl),
     (async () => {
       try {
-        const result = await requestMetadata(pageUrl, "OPTIONS", { timeoutMs: 5000, redirect: "manual" });
+        const result = await requestMetadata(pageUrl, "OPTIONS", { timeoutMs: 5000, redirect: "manual", userControlled: true });
         return { status: result.response.status, allow: result.headers.allow || "", access_control_allow_origin: result.headers["access-control-allow-origin"] || "", access_control_allow_methods: result.headers["access-control-allow-methods"] || "", duration_ms: result.duration_ms };
       } catch (error) {
         return { status: null, error: error instanceof Error ? error.message : "OPTIONS indisponible", duration_ms: 0 };
@@ -712,9 +943,8 @@ async function runActiveHttpChecks(pageUrl, html, headers, assets, artifacts, ti
 }
 
 function publicProbeHost(host) {
-  const value = String(host || "").toLowerCase();
-  if (!value || value === "localhost" || value.endsWith(".localhost") || value === "::1" || value === "0.0.0.0" || value.startsWith("127.") || value.startsWith("10.") || value.startsWith("192.168.") || value.startsWith("169.254.") || /^172\.(1[6-9]|2\d|3[01])\./.test(value) || /^(fc|fd)[0-9a-f]{2}:/i.test(value) || /^fe80:/i.test(value)) return false;
-  return true;
+  const value = normalizedHost(host);
+  return Boolean(value && !isPrivateHostLiteral(value));
 }
 
 async function scanCommonWebPorts(targets) {
@@ -731,7 +961,7 @@ async function scanCommonWebPorts(targets) {
     base.hash = "";
     const url = base.toString();
     try {
-      const result = await requestMetadata(url, "HEAD", { timeoutMs: 2500, redirect: "manual" });
+      const result = await requestMetadata(url, "HEAD", { timeoutMs: 2500, redirect: "manual", userControlled: true });
       return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "open", reachability: result.response.status >= 500 ? "edge_or_proxy_response" : "http_endpoint_or_redirect", service: result.headers.server || scheme.slice(0, -1).toUpperCase(), http_status: result.response.status, server: result.headers.server || "", content_type: result.headers["content-type"] || "", duration_ms: result.duration_ms };
     } catch (error) {
       return { target_url: target.target_url, host: base.hostname, port, scheme: scheme.slice(0, -1), url, state: "closed_or_filtered", reachability: "no_http_response", service: "unknown", http_status: null, duration_ms: roundMs(perfClock() - probeStartedMs), error: error instanceof Error ? error.message : "Service inaccessible" };
@@ -883,6 +1113,7 @@ async function scanSameOriginAssets(pageUrl, html, maxAssets = MAX_ASSETS) {
       const result = await fetchLimitedText(resource.url, {
         timeoutMs: 6000,
         maxBytes: MAX_ASSET_BYTES,
+        userControlled: true,
         accept: "text/javascript,application/javascript,text/css,application/json,text/plain;q=0.9,*/*;q=0.1",
       });
       const responseHeaders = headersObject(result.response);
@@ -951,6 +1182,7 @@ async function scanPublicArtifacts(pageUrl, assets, maxArtifacts = MAX_PUBLIC_AR
       const result = await fetchLimitedText(artifactUrl, {
         timeoutMs: 5000,
         maxBytes: MAX_ARTIFACT_BYTES,
+        userControlled: true,
         accept: "text/plain,text/html,application/json,application/manifest+json,application/xml;q=0.9,*/*;q=0.1",
       });
       const responseHeaders = headersObject(result.response);
@@ -1185,7 +1417,7 @@ function configForEnv(env, actor = null) {
     history: {
       enabled: Boolean(env?.DB?.prepare),
       retention_days: Math.max(1, Math.min(Number(env?.BLACKTRACER_HISTORY_TTL_DAYS) || DEFAULT_HISTORY_TTL_DAYS, 365)),
-      signed_in: Boolean(actor?.ownerId),
+      signed_in: Boolean(actor?.authenticated),
     },
     monitoring: {
       watchlist: Boolean(env?.DB?.prepare),
@@ -1194,8 +1426,12 @@ function configForEnv(env, actor = null) {
     },
     authentication: {
       required_for_scans: env?.BLACKTRACER_REQUIRE_AUTH === "1",
-      signed_in: Boolean(actor?.ownerId),
-      sign_in_path: "/signin-with-chatgpt?returnTo=/",
+      signed_in: Boolean(actor?.authenticated),
+      account_mode: true,
+      roles: ["client", "developer", "admin"],
+      session_ttl_days: SESSION_TTL_MS / (24 * 60 * 60 * 1000),
+      sign_in_path: "/",
+      user: authUserDto(actor),
     },
     agent: {
       configured: Boolean(env?.BLACKTRACER_AGENT_TOKEN),
@@ -1995,7 +2231,7 @@ async function mapSecondaryTarget(targetUrl) {
   let finalUrl = targetUrl;
   let error = "";
   try {
-    const result = await fetchLimitedText(targetUrl, { timeoutMs: 8000, maxBytes: MAX_PASSIVE_BYTES, accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", userAgent: "BlackTracer-Technology-Map/2.5 public-read-only" });
+    const result = await fetchLimitedText(targetUrl, { timeoutMs: 8000, maxBytes: MAX_PASSIVE_BYTES, accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", userAgent: "BlackTracer-Technology-Map/2.5 public-read-only", userControlled: true });
     response = result.response;
     finalUrl = response.url || targetUrl;
     html = result.text;
@@ -2035,7 +2271,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null, ac
   const rootFetchStage = startPerformanceStage(performanceReport, "root-fetch");
   let rootFetchDuration = 0;
   try {
-    const result = await fetchLimitedText(targetUrl, { timeoutMs: 8000, maxBytes: MAX_PASSIVE_BYTES, accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", userAgent: "BlackTracer-Technology-Map/2.5 public-read-only" });
+    const result = await fetchLimitedText(targetUrl, { timeoutMs: 8000, maxBytes: MAX_PASSIVE_BYTES, accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", userAgent: "BlackTracer-Technology-Map/2.5 public-read-only", userControlled: true });
     response = result.response;
     finalUrl = response.url || targetUrl;
     html = result.text;
@@ -2107,7 +2343,7 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null, ac
     entry_points: activeChecks.entryPoints,
     favicon: activeChecks.favicon,
   };
-  const jobId = forcedJobId || "tech-" + encodeJobToken({ url: finalUrl, options, nonce: createdAt });
+  const jobId = forcedJobId || randomId("tech");
   const report = {
     job_id: jobId,
     target_url: finalUrl,
@@ -2256,10 +2492,10 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null, ac
   report.persistence = {
     memory: true,
     cache: cached ? "edge" : "best-effort",
-    durable_store: d1Expected ? "D1" : "Binding D1 absent ou indisponible; repli par jeton",
+    durable_store: d1Expected ? "D1" : "Binding D1 absent ou indisponible; conservation mémoire uniquement",
   };
   const durable = await saveD1Report(report, env, actor);
-  if (d1Expected && !durable) report.persistence.durable_store = "Binding D1 indisponible; repli par jeton";
+  if (d1Expected && !durable) report.persistence.durable_store = "Binding D1 indisponible; conservation mémoire uniquement";
   finishPerformanceStage(persistenceStage, { cache: cached ? "edge" : "best-effort", d1: durable ? "saved" : "unavailable" });
   finalizePerformance(performanceReport);
   report.stats.performance_ms = performanceReport.total_ms;
@@ -2273,6 +2509,8 @@ async function analyzeTarget(rawUrl, options, forcedJobId = null, env = null, ac
     }
   }
   JOBS.set(jobId, report);
+  JOB_OWNERS.set(jobId, { ownerId: actor?.ownerId || "", clientId: actor?.clientId || "" });
+  if (JOB_OWNERS.size > 2000) JOB_OWNERS.delete(JOB_OWNERS.keys().next().value);
   await cacheReport(report);
   await saveD1Report(report, env, actor);
   return report;
@@ -2308,13 +2546,19 @@ async function resolveReport(jobId, env) {
   if (!report) report = await readCachedReport(jobId);
   if (!report) report = await readD1Report(jobId, env);
   if (!report) report = await readHistoryReport(jobId, env);
-  if (!report && jobId.startsWith("tech-")) {
-    const token = decodeJobToken(jobId.slice(5));
-    if (token?.url) {
-      try { report = await analyzeTarget(token.url, token.options || {}, jobId, env); } catch { report = null; }
-    }
-  }
   return report;
+}
+
+async function readReportOwner(jobId, env) {
+  const memoryOwner = JOB_OWNERS.get(jobId);
+  if (memoryOwner) return memoryOwner;
+  return readHistoryOwner(jobId, env);
+}
+
+function reportMatchesActor(row, actor) {
+  if (!row || !actor?.authenticated) return false;
+  if (row.ownerId || row.owner_id) return Boolean(actor.ownerId && actor.ownerId === (row.ownerId || row.owner_id));
+  return Boolean(actor.clientId && (row.clientId || row.client_id) && actor.clientId === (row.clientId || row.client_id));
 }
 
 async function readHistoryOwner(jobId, env) {
@@ -2328,7 +2572,7 @@ async function readHistoryOwner(jobId, env) {
 }
 
 function historyMatchesActor(row, actor) {
-  if (!row || !actor) return false;
+  if (!row || !actor?.authenticated) return false;
   if (row.owner_id) return Boolean(actor.ownerId && actor.ownerId === row.owner_id);
   return Boolean(actor.clientId && row.client_id && actor.clientId === row.client_id);
 }
@@ -2345,6 +2589,7 @@ async function readAgentJob(agentJobId, env) {
 
 function agentJobMatchesActor(job, actor, request, env) {
   if (agentTokenMatches(request, env)) return true;
+  if (!actor?.authenticated) return false;
   if (job?.owner_id) return Boolean(actor?.ownerId && actor.ownerId === job.owner_id);
   return Boolean(actor?.clientId && job?.client_id && actor.clientId === job.client_id);
 }
@@ -2402,15 +2647,103 @@ async function runDueWatchlist(env, limit = 10) {
 }
 
 async function handleApi(request, url, env) {
-  const actor = requestActor(request);
   const pathname = url.pathname;
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,DELETE,OPTIONS", "access-control-allow-headers": "Content-Type, X-BlackTracer-Client, X-BlackTracer-Key, X-BlackTracer-Agent-Token, X-BlackTracer-Scheduler-Key" } });
-  if (pathname === "/api/config" && request.method === "GET") return jsonResponse(configForEnv(env, actor));
-  if (pathname === "/api/technology/demo" && request.method === "GET") return jsonResponse(DEMO_REPORT);
-  if (pathname === "/api/ai/analyze" && request.method === "POST") {
+  const actor = await resolveActor(request, env);
+  if (pathname === "/api/auth/me" && request.method === "GET") return jsonResponse({ signed_in: Boolean(actor.authenticated), user: authUserDto(actor), roles: ["client", "developer", "admin"] });
+  if (pathname === "/api/auth/signup" && request.method === "POST") {
+    const limited = rateLimitFailure(request, actor, env, "auth-signup");
+    if (limited) return limited;
     let payload;
     try { payload = await request.json(); } catch { return jsonResponse({ error: "Le corps JSON est invalide." }, 400); }
-    const report = payload?.demo === true ? DEMO_REPORT : await resolveReport(String(payload?.job_id || ""), env);
+    const email = normalizedEmail(payload?.email);
+    const password = String(payload?.password || "");
+    const validationError = validateCredentials(email, password);
+    if (validationError) return jsonResponse({ error: validationError }, 422);
+    const displayName = String(payload?.name || email.split("@")[0] || "Utilisateur").trim().slice(0, 80);
+    try {
+      if (!(await ensureD1Schema(env))) return jsonResponse({ error: "Le stockage des comptes est indisponible." }, 503);
+      const existing = await env.DB.prepare("SELECT user_id FROM blacktracer_users WHERE email = ? LIMIT 1").bind(email).first();
+      if (existing) return jsonResponse({ error: "Cette adresse est déjà inscrite." }, 409);
+      const userId = randomId("user");
+      const salt = base64Url(randomBytes(16));
+      const hash = await passwordHash(password, salt);
+      const createdAt = nowIso();
+      const role = roleForEmail(email, env);
+      await env.DB.prepare("INSERT INTO blacktracer_users (user_id, email, display_name, password_hash, password_salt, role, disabled, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)").bind(userId, email, displayName, hash, salt, role, createdAt, createdAt).run();
+      const session = await createSession(userId, request, env);
+      return jsonResponse({ signed_in: true, user: { id: userId, email, name: displayName, role, source: "session" } }, 201, { "set-cookie": session.cookie });
+    } catch (error) {
+      return jsonResponse({ error: error instanceof Error ? error.message : "Inscription indisponible." }, 503);
+    }
+  }
+  if (pathname === "/api/auth/login" && request.method === "POST") {
+    const limited = rateLimitFailure(request, actor, env, "auth-login");
+    if (limited) return limited;
+    let payload;
+    try { payload = await request.json(); } catch { return jsonResponse({ error: "Le corps JSON est invalide." }, 400); }
+    const email = normalizedEmail(payload?.email);
+    const password = String(payload?.password || "");
+    if (!email || !password) return jsonResponse({ error: "E-mail et mot de passe requis." }, 422);
+    try {
+      if (!(await ensureD1Schema(env))) return jsonResponse({ error: "Le stockage des comptes est indisponible." }, 503);
+      const row = await env.DB.prepare("SELECT * FROM blacktracer_users WHERE email = ? LIMIT 1").bind(email).first();
+      const candidate = row ? await passwordHash(password, row.password_salt) : "invalid";
+      if (!row || row.disabled || !constantTimeEqual(candidate, row.password_hash)) return jsonResponse({ error: "Identifiants invalides." }, 401);
+      await env.DB.prepare("UPDATE blacktracer_users SET last_login_at = ? WHERE user_id = ?").bind(nowIso(), row.user_id).run();
+      const session = await createSession(row.user_id, request, env);
+      return jsonResponse({ signed_in: true, user: { id: row.user_id, email: row.email, name: row.display_name, role: row.role, source: "session" } }, 200, { "set-cookie": session.cookie });
+    } catch (error) {
+      return jsonResponse({ error: error instanceof Error ? error.message : "Connexion indisponible." }, 503);
+    }
+  }
+  if (pathname === "/api/auth/logout" && request.method === "POST") {
+    try {
+      const token = cookieValue(request, "blacktracer_session");
+      if (token && env?.DB?.prepare && await ensureD1Schema(env)) await env.DB.prepare("DELETE FROM blacktracer_sessions WHERE token_hash = ?").bind(await sha256Text(token)).run();
+    } catch {
+      // Always clear the browser cookie even if the durable session store is unavailable.
+    }
+    return jsonResponse({ signed_in: false }, 200, { "set-cookie": clearSessionCookie(request) });
+  }
+  if (pathname === "/api/config" && request.method === "GET") return jsonResponse(configForEnv(env, actor));
+  if (pathname === "/api/technology/demo" && request.method === "GET") return jsonResponse(DEMO_REPORT);
+  if (pathname === "/api/admin/overview" && request.method === "GET") {
+    const blocked = roleFailure(actor, ["admin"]);
+    if (blocked) return blocked;
+    if (!(await ensureD1Schema(env))) return jsonResponse({ error: "Le stockage administrateur est indisponible." }, 503);
+    try {
+      const [users, history, watches, agents] = await Promise.all([
+        env.DB.prepare("SELECT user_id, email, display_name, role, disabled, created_at, last_login_at FROM blacktracer_users ORDER BY created_at DESC LIMIT 50").all(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM blacktracer_history").first(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM blacktracer_watchlist WHERE enabled = 1").first(),
+        env.DB.prepare("SELECT COUNT(*) AS count FROM blacktracer_agent_jobs WHERE status IN ('queued', 'running')").first(),
+      ]);
+      return jsonResponse({ role: actor.role, stats: { users: Number(users?.results?.length || 0), history: Number(history?.count || 0), active_watchlist: Number(watches?.count || 0), agent_pending: Number(agents?.count || 0) }, users: users?.results || [], posture: configForEnv(env, actor) });
+    } catch (error) {
+      return jsonResponse({ error: error instanceof Error ? error.message : "Espace administrateur indisponible." }, 503);
+    }
+  }
+  if (pathname === "/api/developer/overview" && request.method === "GET") {
+    const blocked = roleFailure(actor, ["developer", "admin"]);
+    if (blocked) return blocked;
+    const config = configForEnv(env, actor);
+    return jsonResponse({ role: actor.role, version: CONFIG.version || "2.6.0", active_methods: ACTIVE_METHOD_CATALOG, sources: config.sources, security_controls: { auth: "session-cookie + RBAC", ssrf: "DNS public + redirections manuelles", report_access: "propriété vérifiée", rate_limit: "fenêtre mémoire bornée" } });
+  }
+  if (pathname === "/api/ai/analyze" && request.method === "POST") {
+    const limited = rateLimitFailure(request, actor, env, "ai");
+    if (limited) return limited;
+    let payload;
+    try { payload = await request.json(); } catch { return jsonResponse({ error: "Le corps JSON est invalide." }, 400); }
+    const isDemo = payload?.demo === true;
+    const blocked = isDemo ? null : accessFailure(request, env, actor);
+    if (blocked) return blocked;
+    const reportId = String(payload?.job_id || "");
+    if (!isDemo) {
+      const owner = await readReportOwner(reportId, env);
+      if (!reportMatchesActor(owner, actor)) return jsonResponse({ error: "Rapport non accessible." }, 403);
+    }
+    const report = isDemo ? DEMO_REPORT : await resolveReport(reportId, env);
     if (!report) return jsonResponse({ error: "Rapport introuvable pour l’analyse IA." }, 404);
     try {
       return jsonResponse(await analyzeReportWithAi(report, env, payload?.force === true));
@@ -2578,7 +2911,15 @@ async function handleApi(request, url, env) {
     return jsonResponse({ ok: true, agent_job_id: agentJobId, status: result.status });
   }
   if (pathname.startsWith("/api/technology/jobs/")) {
+    const blocked = accessFailure(request, env, actor);
+    if (blocked) return blocked;
     const parts = pathname.slice("/api/technology/jobs/".length).split("/").filter(Boolean);
+    const owner = await readReportOwner(decodeURIComponent(parts[0] || ""), env);
+    if (!reportMatchesActor(owner, actor)) return jsonResponse({ error: "Cartographie non accessible." }, 403);
+    if (parts[1] === "ai" && request.method === "GET") {
+      const limited = rateLimitFailure(request, actor, env, "ai-report");
+      if (limited) return limited;
+    }
     const report = await resolveReport(parts[0], env);
     if (!report) return jsonResponse({ error: "Cartographie introuvable." }, 404);
     if (parts.length === 1 && request.method === "GET") return jsonResponse(report);
