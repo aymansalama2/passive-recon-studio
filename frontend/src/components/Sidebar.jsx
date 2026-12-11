@@ -1,6 +1,7 @@
 const NAV_ITEMS = [
   ["overview", "⌁", "Vue d’ensemble"],
   ["launch", "◎", "Analyser une URL"],
+  ["active-scan", "⚡", "Lab actif"],
   ["technology-map", "◫", "Carte techno"],
   ["surface", "⌘", "Surface"],
   ["security", "◉", "Posture"],
@@ -39,13 +40,13 @@ export default function Sidebar({ activeSection }) {
         <div className="note-pulse" />
         <div>
           <strong>Mode autorisé</strong>
-          <p>Collecte publique, lecture seule et traçable.</p>
+          <p>Passif par défaut · lab actif explicitement borné.</p>
         </div>
       </div>
 
       <div className="sidebar-footer">
         <span className="status-dot" />
-        <span>Local · v2.3.0</span>
+        <span>Local · v2.4.0</span>
       </div>
     </aside>
   );

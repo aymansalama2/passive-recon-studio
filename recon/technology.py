@@ -280,7 +280,7 @@ def _resolve_public_addresses(host: str) -> None:
             parsed = ipaddress.ip_address(address)
         except ValueError:
             continue
-        if parsed.is_private or parsed.is_loopback or parsed.is_link_local or parsed.is_reserved:
+        if not parsed.is_global:
             raise TechnologyFetchError("La cible résout vers une adresse non publique; collecte bloquée.")
 
 
@@ -290,9 +290,12 @@ class _SameHostRedirectHandler(HTTPRedirectHandler):
         self.allowed_hosts = allowed_hosts
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        host = (urlsplit(newurl).hostname or "").lower()
+        redirected = urlsplit(newurl)
+        host = (redirected.hostname or "").lower()
         if host not in self.allowed_hosts:
             raise HTTPError(req.full_url, code, "Redirection hors du périmètre de l'URL", headers, fp)
+        if urlsplit(req.full_url).scheme == "https" and redirected.scheme != "https":
+            raise HTTPError(req.full_url, code, "Redirection HTTPS vers HTTP refusée", headers, fp)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -319,8 +322,9 @@ def fetch_page(
     try:
         with opener.open(request, timeout=timeout) as response:
             final_url = response.geturl()
-            final_host = (urlsplit(final_url).hostname or "").lower()
-            if final_host != host:
+            final_parsed = urlsplit(final_url)
+            final_host = (final_parsed.hostname or "").lower()
+            if final_host != host or (urlsplit(normalized).scheme == "https" and final_parsed.scheme != "https"):
                 raise TechnologyFetchError("La redirection finale sort du domaine demandé.")
             payload = response.read(max_bytes + 1)
             if len(payload) > max_bytes:

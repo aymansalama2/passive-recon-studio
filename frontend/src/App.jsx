@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import Hero from "./components/Hero";
 import ScanPanel from "./components/ScanPanel";
+import ActiveScanPanel from "./components/ActiveScanPanel";
 import SourcePanel from "./components/SourcePanel";
 import RunStatus from "./components/RunStatus";
 import MetricGrid from "./components/MetricGrid";
@@ -28,6 +29,7 @@ export default function App() {
   const [config, setConfig] = useState({ technology_sensors: [] });
   const [form, setForm] = useState(INITIAL_FORM);
   const [report, setReport] = useState(null);
+  const [activeReport, setActiveReport] = useState(null);
   const [selectedTarget, setSelectedTarget] = useState(null);
   const [message, setMessage] = useState({ text: "", error: false });
   const [activeSection, setActiveSection] = useState("overview");
@@ -61,9 +63,23 @@ export default function App() {
   }, [report?.job_id, report?.status]);
 
   useEffect(() => {
+    if (!activeReport?.job_id || !isRunning(activeReport.status)) return undefined;
+    const poll = window.setInterval(async () => {
+      try {
+        setActiveReport(await api(`/api/active/jobs/${activeReport.job_id}`));
+      } catch (error) {
+        setMessage({ text: error.message, error: true });
+        window.clearInterval(poll);
+      }
+    }, 700);
+    return () => window.clearInterval(poll);
+  }, [activeReport?.job_id, activeReport?.status]);
+
+  useEffect(() => {
     const sections = [
       "overview",
       "launch",
+      "active-scan",
       "technology-map",
       "surface",
       "security",
@@ -164,6 +180,32 @@ export default function App() {
     }
   }
 
+  async function handleActiveSubmit(activeForm) {
+    const next = await api(
+      "/api/active/jobs",
+      jsonPost({
+        target: activeForm.target.trim(),
+        profile: activeForm.profile,
+        ports: activeForm.ports.trim(),
+        authorized: true,
+        lab_ack: true,
+      }),
+    );
+    setActiveReport(next);
+    document
+      .getElementById("active-scan")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  async function handleActiveCancel() {
+    if (!activeReport?.job_id) return;
+    try {
+      await api(`/api/active/jobs/${activeReport.job_id}/cancel`, jsonPost({}));
+    } catch (error) {
+      setMessage({ text: error.message, error: true });
+    }
+  }
+
   return (
     <div className="app-shell min-h-screen bg-canvas text-text-primary">
       <Sidebar activeSection={activeSection} />
@@ -195,6 +237,12 @@ export default function App() {
           />
           <SourcePanel sensors={config.technology_sensors || []} />
         </section>
+        <ActiveScanPanel
+          config={config.active_scan || {}}
+          report={activeReport}
+          onSubmit={handleActiveSubmit}
+          onCancel={handleActiveCancel}
+        />
         <RunStatus report={report} onCancel={handleCancel} />
         <MetricGrid report={report} />
         <SummaryPanels report={report} selectedTarget={selectedTarget} />

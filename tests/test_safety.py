@@ -22,6 +22,11 @@ class SafetyTests(unittest.TestCase):
         with self.assertRaises(TargetError):
             require_authorization(False)
 
+    def test_requires_a_real_boolean_authorization(self):
+        for value in ("false", 1, [], {"authorized": True}):
+            with self.subTest(value=value), self.assertRaises(TargetError):
+                require_authorization(value)
+
 
 if __name__ == "__main__":
     unittest.main()

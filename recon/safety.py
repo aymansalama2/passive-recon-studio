@@ -62,7 +62,7 @@ def normalize_target(raw: str) -> str:
 
 
 def require_authorization(authorized: bool) -> None:
-    if not authorized:
+    if authorized is not True:
         raise TargetError(
             "Confirmez que vous êtes autorisé à analyser la surface publique de cette cible."
         )

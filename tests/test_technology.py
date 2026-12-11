@@ -1,9 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 from recon.safety import TargetError, normalize_public_url
 from recon.tech_engine import TechnologyJobManager
 from recon.tech_report import csv_bytes, html_bytes
-from recon.technology import FetchedPage, detect_technologies
+from recon.technology import FetchedPage, TechnologyFetchError, _resolve_public_addresses, detect_technologies
 
 
 class TechnologyTests(unittest.TestCase):
@@ -13,6 +14,12 @@ class TechnologyTests(unittest.TestCase):
     def test_rejects_local_url(self):
         with self.assertRaises(TargetError):
             normalize_public_url("http://127.0.0.1:8000/")
+
+    @patch("recon.technology.socket.getaddrinfo")
+    def test_rejects_non_global_dns_addresses(self, getaddrinfo):
+        getaddrinfo.return_value = [(2, 1, 6, "", ("100.64.0.1", 443))]
+        with self.assertRaises(TechnologyFetchError):
+            _resolve_public_addresses("example.com")
 
     def test_detects_layers_and_versions_from_public_signals(self):
         page = FetchedPage(
