@@ -7,6 +7,7 @@ const state = {
   history: { available: false, rows: [] },
   watchlist: { available: false, rows: [] },
   agent: { available: false, rows: [] },
+  fuzzing: { result: null },
   detail: null,
 };
 
@@ -267,6 +268,46 @@ function renderAgent(container) {
   }
 }
 
+async function createFuzzingJob(form) {
+  const data = new FormData(form);
+  if (!data.get("authorized")) { state.error = "Confirmez l’autorisation de la cible avant de lancer le fuzzing."; render(); return; }
+  state.loading = true;
+  state.error = "";
+  render();
+  const paths = String(data.get("paths") || "").split(/\r?\n/).map((item) => item.trim()).filter(Boolean).slice(0, 40);
+  try {
+    state.fuzzing.result = await api("/api/fuzzing", { method: "POST", body: JSON.stringify({ url: String(data.get("url") || "").trim(), paths, authorized: true }) });
+  } catch (error) {
+    setError(error);
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+
+function renderFuzzing(container) {
+  container.appendChild(toolbar("Fuzzing de contenu borné"));
+  errorBox(container);
+  const form = document.createElement("form");
+  form.className = "bt-workspace-form";
+  form.innerHTML = '<input name="url" type="url" placeholder="https://cible-autorisee.tld" required><textarea name="paths" rows="5" placeholder="Chemins optionnels, un par ligne&#10;/api/health&#10;/openapi.json"></textarea><label class="bt-workspace-check"><input name="authorized" type="checkbox" required> Périmètre autorisé</label><button type="submit">Lancer le fuzzing sûr</button>';
+  form.addEventListener("submit", (event) => { event.preventDefault(); createFuzzingJob(form); });
+  container.appendChild(form);
+  container.appendChild(node("small", "bt-workspace-note", "GET uniquement · 40 chemins maximum · sans payload d’injection ni modification de données."));
+  const result = state.fuzzing.result;
+  if (!result) { empty(container, "Aucun résultat de fuzzing dans cette session."); return; }
+  const card = node("article", "bt-workspace-card");
+  card.appendChild(node("strong", "", `${result.summary?.anomalies || 0} anomalie(s) · ${result.summary?.found || 0} chemin(s) trouvé(s)`));
+  card.appendChild(node("small", "", `${hostFromUrl(result.target_url)} · ${result.summary?.tested || 0} cas · ${result.duration_ms || 0} ms`));
+  const meta = node("div", "bt-workspace-card-meta");
+  meta.append(node("span", "bt-workspace-pill", `Référence HTTP ${result.baseline?.status ?? "—"}`), node("span", "bt-workspace-pill", `Protégés ${result.summary?.protected || 0}`));
+  card.appendChild(meta);
+  (result.cases || []).filter((item) => item.anomaly).slice(0, 20).forEach((item) => {
+    card.appendChild(node("div", "bt-workspace-card-meta", `${item.path} · HTTP ${item.status ?? "—"} · ${item.state}`));
+  });
+  container.appendChild(card);
+}
+
 function render() {
   const panel = document.getElementById("blacktracer-workspace-panel");
   if (!panel) return;
@@ -276,7 +317,8 @@ function render() {
   body.replaceChildren(statusLine());
   if (state.tab === "history") renderHistory(body);
   else if (state.tab === "monitoring") renderMonitoring(body);
-  else renderAgent(body);
+  else if (state.tab === "agent") renderAgent(body);
+  else renderFuzzing(body);
 }
 
 function mount() {
@@ -300,7 +342,7 @@ function mount() {
   head.appendChild(actionButton("×", () => { state.open = false; trigger.setAttribute("aria-expanded", "false"); render(); }, "bt-workspace-close"));
   panel.appendChild(head);
   const tabs = node("nav", "bt-workspace-tabs");
-  [["history", "Historique"], ["monitoring", "Monitoring"], ["agent", "Agent"]].forEach(([id, label]) => {
+  [["history", "Historique"], ["monitoring", "Monitoring"], ["agent", "Agent"], ["fuzzing", "Fuzzing"]].forEach(([id, label]) => {
     const tab = actionButton(label, () => { state.tab = id; state.detail = null; render(); }, "bt-workspace-tab");
     tab.dataset.tab = id;
     tabs.appendChild(tab);

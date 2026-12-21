@@ -16,7 +16,7 @@ const ACTIVE_METHOD_CATALOG = [
   { id: "tcp-port-scan", name: "Scan TCP/UDP large", category: "Services", included: false, risk: "high", description: "Non exécuté par le Site public; nécessite un agent réseau dédié et un périmètre explicite." },
   { id: "dns-zone-transfer", name: "DNS AXFR / transfert de zone", category: "DNS", included: false, risk: "high", description: "Non exécuté automatiquement; nécessite une validation explicite du serveur DNS autorisé." },
   { id: "subdomain-bruteforce", name: "Brute-force de sous-domaines", category: "Discovery", included: false, risk: "high", description: "Non exécuté; la découverte reste passive ou limitée aux noms explicitement observés." },
-  { id: "content-bruteforce", name: "Dirbusting / fuzzing", category: "Discovery", included: false, risk: "high", description: "Non exécuté; seuls les chemins visibles ou standards sont vérifiés." },
+  { id: "content-fuzzing", name: "Fuzzing de contenu borné", category: "Discovery", included: true, risk: "medium", description: "GET séquentiels sur un dictionnaire non destructif et limité, uniquement après confirmation d’un périmètre autorisé." },
   { id: "malformed-probes", name: "Requêtes malformées", category: "Fingerprint", included: false, risk: "high", description: "Non exécuté; aucune charge ou erreur artificielle n’est envoyée." },
   { id: "vulnerability-scan", name: "Scanner de vulnérabilités", category: "Validation", included: false, risk: "high", description: "Hors périmètre de BlackTracer; l’application produit des observations, pas une preuve d’exploitabilité." },
   { id: "authenticated-probes", name: "Tests authentifiés / métier", category: "Application", included: false, risk: "high", description: "Non exécuté; aucune session, donnée de connexion ou action métier n’est acceptée." },
@@ -44,6 +44,32 @@ const MAX_PASSIVE_ARCHIVED_URLS = 50;
 const ACTIVE_WEB_PORTS = [80, 443, 8080, 8443];
 const MAX_REDIRECT_HOPS = 5;
 const MAX_PORT_TARGETS = 2;
+const MAX_FUZZ_CASES = 40;
+const MAX_FUZZ_RESPONSE_BYTES = 64_000;
+const FUZZ_TIMEOUT_MS = 2500;
+const DEFAULT_FUZZ_PATHS = [
+  "/robots.txt",
+  "/sitemap.xml",
+  "/security.txt",
+  "/.well-known/security.txt",
+  "/manifest.json",
+  "/openapi.json",
+  "/swagger.json",
+  "/swagger/v1/swagger.json",
+  "/api/openapi.json",
+  "/api/docs",
+  "/api",
+  "/api/health",
+  "/api/status",
+  "/api/metrics",
+  "/health",
+  "/status",
+  "/login",
+  "/admin",
+  "/.git/HEAD",
+  "/graphql",
+  "/docs",
+];
 const MAX_SOURCE_HOSTS = 250;
 const MAX_HISTORY_ROWS = 50;
 const MAX_WATCHLIST_ROWS = 25;
@@ -948,6 +974,84 @@ async function runActiveHttpChecks(pageUrl, html, headers, assets, artifacts, ti
 function publicProbeHost(host) {
   const value = normalizedHost(host);
   return Boolean(value && !isPrivateHostLiteral(value));
+}
+
+function normalizeFuzzPath(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.length > 160 || raw.includes("\\") || /[\u0000-\u001f\u007f]/.test(raw)) return null;
+  const path = raw.startsWith("/") ? raw : "/" + raw;
+  if (path.includes("//") || path.includes("..") || path.includes("?") || path.includes("#")) return null;
+  return path;
+}
+
+async function runSafeContentFuzzing(targetUrl, requestedPaths = []) {
+  const startedMs = perfClock();
+  const base = await assertPublicTarget(targetUrl, { resolveDns: true, timeoutMs: 3000 });
+  base.hash = "";
+  base.search = "";
+  const sourcePaths = Array.isArray(requestedPaths) && requestedPaths.length ? requestedPaths : DEFAULT_FUZZ_PATHS;
+  const paths = [...new Set(sourcePaths.map(normalizeFuzzPath).filter(Boolean))].slice(0, MAX_FUZZ_CASES);
+  const requestCase = async (candidate) => {
+    const caseStartedMs = perfClock();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FUZZ_TIMEOUT_MS);
+    try {
+      const response = await fetch(candidate, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.1",
+          "user-agent": "BlackTracer-Safe-Fuzzer/1.1 authorized-discovery",
+        },
+      });
+      const contentLength = Number(response.headers.get("content-length") || 0);
+      const body = contentLength && contentLength <= MAX_FUZZ_RESPONSE_BYTES ? await response.text() : "";
+      return { status: response.status, content_type: response.headers.get("content-type") || "", content_length: contentLength || body.length || null, location: response.headers.get("location") || null, duration_ms: roundMs(perfClock() - caseStartedMs) };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  let baseline = null;
+  try { baseline = await requestCase(base.toString()); } catch { baseline = null; }
+  const results = [];
+  for (const path of paths) {
+    const candidate = new URL(base.toString());
+    candidate.pathname = path;
+    const caseStartedMs = perfClock();
+    try {
+      const response = await requestCase(candidate.toString());
+      const state = response.status >= 200 && response.status < 300 ? "found" : response.status === 401 || response.status === 403 ? "protected" : response.status >= 300 && response.status < 400 ? "redirect" : "not_found_or_error";
+      const sizeDelta = baseline?.content_length != null && response.content_length != null ? Math.abs(response.content_length - baseline.content_length) : 0;
+      const baselineDiff = Boolean(baseline && response.status !== 404 && (response.status !== baseline.status || response.content_type !== baseline.content_type || sizeDelta > 1024));
+      const anomaly = state === "found" || state === "protected" || state === "redirect" || response.status >= 500 || baselineDiff;
+      results.push({
+        path,
+        url: candidate.toString(),
+        ...response,
+        state,
+        anomaly,
+        comparison: baseline ? { baseline_status: baseline.status, baseline_content_type: baseline.content_type, size_delta: sizeDelta } : null,
+        duration_ms: roundMs(perfClock() - caseStartedMs),
+      });
+    } catch (error) {
+      results.push({ path, url: candidate.toString(), status: null, state: "unreachable", error: error instanceof Error ? error.message : "Requête indisponible", duration_ms: roundMs(perfClock() - caseStartedMs) });
+    }
+  }
+  const anomalies = results.filter((item) => item.anomaly);
+  return {
+    job_id: randomId("fuzz"),
+    target_url: base.toString(),
+    mode: "Fuzzing de contenu borné · GET uniquement",
+    authorization: "Périmètre auto-déclaré par l’utilisateur; dictionnaire limité, sans identifiants, payloads d’injection ni modification de données.",
+    baseline: baseline ? { status: baseline.status, content_type: baseline.content_type, content_length: baseline.content_length } : null,
+    limits: { max_cases: MAX_FUZZ_CASES, timeout_ms: FUZZ_TIMEOUT_MS, max_response_bytes: MAX_FUZZ_RESPONSE_BYTES, method: "GET", concurrency: 1 },
+    cases: results,
+    summary: { tested: results.length, found: results.filter((item) => item.state === "found").length, protected: results.filter((item) => item.state === "protected").length, redirects: results.filter((item) => item.state === "redirect").length, anomalies: anomalies.length },
+    recommendations: anomalies.length ? ["Examiner manuellement les chemins marqués anomaly.", "Vérifier les contrôles d’accès sur les réponses 2xx, 401 et 403.", "Confirmer qu’aucune information sensible n’est exposée par les endpoints découverts."] : ["Aucun chemin atypique détecté par comparaison avec la réponse de référence."],
+    duration_ms: roundMs(perfClock() - startedMs),
+    generated_at: nowIso(),
+  };
 }
 
 async function scanCommonWebPorts(targets) {
@@ -2732,7 +2836,7 @@ async function handleApi(request, url, env) {
     const blocked = roleFailure(actor, ["developer", "admin"]);
     if (blocked) return blocked;
     const config = configForEnv(env, actor);
-    return jsonResponse({ role: actor.role, version: CONFIG.version || "2.6.0", active_methods: ACTIVE_METHOD_CATALOG, sources: config.sources, security_controls: { auth: "session-cookie + RBAC", ssrf: "DNS public + redirections manuelles", report_access: "propriété vérifiée", rate_limit: "fenêtre mémoire bornée" } });
+    return jsonResponse({ role: actor.role, version: CONFIG.version || "2.6.0", active_methods: ACTIVE_METHOD_CATALOG, sources: config.sources, security_controls: { auth: "session-cookie + RBAC", ssrf: "DNS public + redirections manuelles", report_access: "propriété vérifiée", rate_limit: "fenêtre mémoire bornée", fuzzing: "GET bornés · 40 cas maximum · sans payload d’injection" } });
   }
   if (pathname === "/api/ai/analyze" && request.method === "POST") {
     const limited = rateLimitFailure(request, actor, env, "ai");
@@ -2753,6 +2857,22 @@ async function handleApi(request, url, env) {
       return jsonResponse(await analyzeReportWithAi(report, env, payload?.force === true));
     } catch (caught) {
       return jsonResponse({ error: caught instanceof Error ? caught.message : "Analyse IA indisponible." }, 502);
+    }
+  }
+  if (pathname === "/api/fuzzing" && request.method === "POST") {
+    const blocked = accessFailure(request, env, actor);
+    if (blocked) return blocked;
+    const limited = rateLimitFailure(request, actor, env, "fuzzing");
+    if (limited) return limited;
+    let payload;
+    try { payload = await request.json(); } catch { return jsonResponse({ error: "Le corps JSON est invalide." }, 400); }
+    if (payload?.authorized !== true) return jsonResponse({ error: "Confirmez votre autorisation avant de lancer le fuzzing." }, 422);
+    try {
+      const target = String(payload?.url || "").trim();
+      if (!target) return jsonResponse({ error: "Une URL publique est requise." }, 422);
+      return jsonResponse(await runSafeContentFuzzing(target, payload?.paths));
+    } catch (caught) {
+      return jsonResponse({ error: caught instanceof Error ? caught.message : "Fuzzing indisponible." }, 422);
     }
   }
   if (pathname === "/api/technology/jobs" && request.method === "POST") {
