@@ -10,6 +10,7 @@ import TechnologyMap from "./components/TechnologyMap";
 import SurfacePanel from "./components/SurfacePanel";
 import SecurityPanel from "./components/SecurityPanel";
 import EvidencePanel from "./components/EvidencePanel";
+import FuzzingPanel from "./components/FuzzingPanel";
 import { api, jsonPost } from "./lib/api";
 import { isRunning } from "./lib/labels";
 
@@ -68,6 +69,7 @@ export default function App() {
       "surface",
       "security",
       "evidence",
+      "fuzzing",
     ]
       .map((id) => ({ id, element: document.getElementById(id) }))
       .filter((item) => item.element);
@@ -213,6 +215,7 @@ export default function App() {
         />
         <SecurityPanel report={report} selectedTarget={selectedTarget} />
         <EvidencePanel report={report} selectedTarget={selectedTarget} />
+        <FuzzingPanel />
         <footer className="app-footer">
           <span>VIGILIS / TECHNOLOGY MAP STUDIO</span>
           <span>Lecture publique · usage défensif · 2026</span>

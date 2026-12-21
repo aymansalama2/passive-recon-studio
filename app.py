@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from recon.engine import JobManager
+from recon.fuzzing import MAX_CASES, run_safe_content_fuzzing
 from recon.report import csv_bytes, html_bytes, json_bytes
 from recon.safety import TargetError
 from recon.sources import SOURCE_SPECS
@@ -100,6 +101,12 @@ class ReconHandler(BaseHTTPRequestHandler):
                     "app": "Vigilis Technology Map",
                     "version": "2.3.0",
                     "technology_sensors": TECH_SENSOR_CATALOG,
+                    "fuzzing": {
+                        "enabled": True,
+                        "max_cases": MAX_CASES,
+                        "method": "GET uniquement",
+                        "description": "Découverte bornée de chemins publics, sans identifiants ni payloads d’injection.",
+                    },
                     "sources": [
                         {
                             "id": spec.source_id,
@@ -140,6 +147,20 @@ class ReconHandler(BaseHTTPRequestHandler):
             except (ValueError, json.JSONDecodeError) as exc:
                 return self._error(str(exc), 400)
             return self._json(report.as_dict(), status=202)
+        if path == "/api/fuzzing":
+            try:
+                payload = self._body_json()
+                if payload.get("authorized") is not True:
+                    raise TargetError("Confirmez votre autorisation avant de lancer le fuzzing.")
+                requested_paths = payload.get("paths")
+                if requested_paths is not None and not isinstance(requested_paths, list):
+                    raise ValueError("La liste paths doit être un tableau.")
+                result = run_safe_content_fuzzing(str(payload.get("url", "")), requested_paths)
+            except TargetError as exc:
+                return self._error(str(exc), 422)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(str(exc), 400)
+            return self._json(result, status=200)
         if path == "/api/technology/jobs":
             try:
                 payload = self._body_json()

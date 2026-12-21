@@ -5,6 +5,7 @@ const NAV_ITEMS = [
   ["surface", "⌘", "Surface"],
   ["security", "◉", "Posture"],
   ["evidence", "▤", "Preuves"],
+  ["fuzzing", "⚙", "Fuzzing"],
 ];
 
 export default function Sidebar({ activeSection }) {

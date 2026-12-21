@@ -3910,3 +3910,26 @@ body {
 .app-footer {
   color: var(--color-text-muted);
 }
+.fuzzing-panel textarea {
+  width: 100%;
+  min-height: 8rem;
+  resize: vertical;
+  border: 1px solid var(--line, #33404a);
+  border-radius: 0.75rem;
+  padding: 0.8rem;
+  background: rgba(10, 18, 22, 0.72);
+  color: inherit;
+  font: inherit;
+}
+
+.fuzzing-results {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 1rem;
+  padding: 0.9rem;
+  border: 1px solid var(--line, #33404a);
+  border-radius: 0.75rem;
+}
+
+.fuzzing-results small { color: var(--text-muted, #9aa6ad); }
+.fuzzing-result { display: flex; justify-content: space-between; gap: 1rem; }
