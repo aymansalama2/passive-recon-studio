@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import Sidebar from "./components/Sidebar";
-import Hero from "./components/Hero";
 import ScanPanel from "./components/ScanPanel";
 import SourcePanel from "./components/SourcePanel";
 import RunStatus from "./components/RunStatus";
@@ -10,6 +9,8 @@ import TechnologyMap from "./components/TechnologyMap";
 import SurfacePanel from "./components/SurfacePanel";
 import SecurityPanel from "./components/SecurityPanel";
 import EvidencePanel from "./components/EvidencePanel";
+import OverviewPanel from "./components/OverviewPanel";
+import SectionLinks from "./components/SectionLinks";
 import { api, jsonPost } from "./lib/api";
 import { isRunning } from "./lib/labels";
 
@@ -187,7 +188,9 @@ export default function App() {
             </button>
           </div>
         </header>
-        {activeSection === "overview" && <Hero />}
+        {activeSection === "overview" && (
+          <OverviewPanel report={report} onDemo={handleDemo} onSelect={selectSection} />
+        )}
 
         {activeSection === "launch" && (
           <section className="workspace-grid single-section" id="launch">
@@ -199,12 +202,22 @@ export default function App() {
               onDemo={handleDemo}
             />
             <RunStatus report={report} onCancel={handleCancel} />
+            <SectionLinks
+              title="Après l’analyse"
+              links={["methods", "technology-map", "surface"]}
+              onSelect={selectSection}
+            />
           </section>
         )}
 
         {activeSection === "methods" && (
           <section className="single-section" id="methods-view">
             <SourcePanel sensors={config.technology_sensors || []} />
+            <SectionLinks
+              title="Relier les méthodes aux résultats"
+              links={["launch", "technology-map", "evidence"]}
+              onSelect={selectSection}
+            />
           </section>
         )}
 
@@ -213,6 +226,11 @@ export default function App() {
             <MetricGrid report={report} />
             <SummaryPanels report={report} selectedTarget={selectedTarget} />
             <TechnologyMap report={report} selectedTarget={selectedTarget} />
+            <SectionLinks
+              title="Explorer cette cartographie"
+              links={["surface", "security", "evidence"]}
+              onSelect={selectSection}
+            />
           </section>
         )}
 
@@ -228,18 +246,33 @@ export default function App() {
               filters={surfaceFilters}
               setFilters={setSurfaceFilters}
             />
+            <SectionLinks
+              title="Poursuivre l’analyse"
+              links={["technology-map", "security", "evidence"]}
+              onSelect={selectSection}
+            />
           </section>
         )}
 
         {activeSection === "security" && (
           <section className="single-section">
             <SecurityPanel report={report} selectedTarget={selectedTarget} />
+            <SectionLinks
+              title="Relier la posture aux preuves"
+              links={["surface", "evidence", "technology-map"]}
+              onSelect={selectSection}
+            />
           </section>
         )}
 
         {activeSection === "evidence" && (
           <section className="single-section">
             <EvidencePanel report={report} selectedTarget={selectedTarget} />
+            <SectionLinks
+              title="Revenir aux résultats"
+              links={["technology-map", "security", "launch"]}
+              onSelect={selectSection}
+            />
           </section>
         )}
         <footer className="app-footer">
