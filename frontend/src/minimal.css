@@ -11,8 +11,8 @@ body{background:#07141e;background-image:linear-gradient(180deg,#081722 0%,#0714
 .scan-panel,.sources-panel{min-height:0;padding:20px}.panel h2{font-size:17px}.panel-intro{margin:10px 0 15px;font-size:12px;line-height:1.5}
 .input-wrap input{min-height:42px}.metrics-grid{gap:8px;margin:12px 0}.metric-card{padding:11px;border-radius:10px;background:#0a1a25;border-color:rgba(151,190,195,.12)}.metric-card strong{font-size:22px}
 .findings-panel,.distribution-panel{min-height:0;padding:16px 18px}.tech-map-panel{margin-bottom:12px;padding:18px}
-#methods .panel-intro{margin:6px 0 10px}#methods .source-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;max-height:none}
+#methods .panel-intro{margin:6px 0 10px}#methods .source-list{display:grid;grid-template-columns:1fr;gap:7px;max-height:none}
 #methods .source-item{min-height:0;padding:9px;border-radius:9px;background:rgba(255,255,255,.025)}#methods .source-item p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #surface .panel-intro{max-width:760px;margin:7px 0 10px}#evidence .filter-group{gap:4px}#evidence .filter-chip{padding:6px 8px}
-@media(max-width:980px){.sidebar{width:198px;flex-basis:198px}.main-content{padding-left:22px;padding-right:22px}.workspace-grid,.content-grid{grid-template-columns:minmax(0,1fr)}#methods .source-list{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:680px){.sidebar{width:100%;flex-basis:auto;padding:12px 14px 8px}.brand{padding-bottom:12px}.main-content{padding-left:14px;padding-right:14px}.hero{min-height:160px;padding-top:18px}.hero h1{font-size:clamp(28px,9vw,40px)}#methods .source-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:980px){.sidebar{width:198px;flex-basis:198px}.main-content{padding-left:22px;padding-right:22px}.workspace-grid,.content-grid{grid-template-columns:minmax(0,1fr)}#methods .source-list{grid-template-columns:1fr}}
+@media(max-width:680px){.sidebar{width:100%;flex-basis:auto;padding:12px 14px 8px}.brand{padding-bottom:12px}.main-content{padding-left:14px;padding-right:14px}.hero{min-height:160px;padding-top:18px}.hero h1{font-size:clamp(28px,9vw,40px)}#methods .source-list{grid-template-columns:1fr}}
