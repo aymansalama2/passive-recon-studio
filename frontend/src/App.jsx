@@ -24,13 +24,29 @@ const INITIAL_FORM = {
   submitting: false,
 };
 
+const SECTION_LABELS = {
+  overview: "Vue d’ensemble",
+  launch: "Analyser une URL",
+  methods: "Méthodes",
+  "technology-map": "Carte techno",
+  surface: "Surface passive",
+  security: "Posture défensive",
+  evidence: "Preuves et références",
+};
+
+function sectionFromHash() {
+  if (typeof window === "undefined") return "overview";
+  const value = window.location.hash.replace(/^#/, "");
+  return SECTION_LABELS[value] ? value : "overview";
+}
+
 export default function App() {
   const [config, setConfig] = useState({ technology_sensors: [] });
   const [form, setForm] = useState(INITIAL_FORM);
   const [report, setReport] = useState(null);
   const [selectedTarget, setSelectedTarget] = useState(null);
   const [message, setMessage] = useState({ text: "", error: false });
-  const [activeSection, setActiveSection] = useState("overview");
+  const [activeSection, setActiveSection] = useState(sectionFromHash);
   const [surfaceFilters, setSurfaceFilters] = useState({
     relatedSearch: "",
     relatedRelation: "all",
@@ -61,26 +77,8 @@ export default function App() {
   }, [report?.job_id, report?.status]);
 
   useEffect(() => {
-    const sections = [
-      "overview",
-      "launch",
-      "technology-map",
-      "surface",
-      "security",
-      "evidence",
-    ]
-      .map((id) => ({ id, element: document.getElementById(id) }))
-      .filter((item) => item.element);
-    const update = () => {
-      const marker = window.scrollY + 150;
-      const current = sections.reduce(
-        (result, item) => (item.element.offsetTop <= marker ? item.id : result),
-        sections[0]?.id || "overview",
-      );
-      setActiveSection(current);
-    };
-    window.addEventListener("scroll", update, { passive: true });
-    update();
+    const updateFromHash = () => setActiveSection(sectionFromHash());
+    window.addEventListener("hashchange", updateFromHash);
     const cards = document.querySelectorAll(".spotlight-card");
     const pointerMove = (event) => {
       const card = event.currentTarget;
@@ -90,12 +88,21 @@ export default function App() {
     };
     cards.forEach((card) => card.addEventListener("pointermove", pointerMove));
     return () => {
-      window.removeEventListener("scroll", update);
+      window.removeEventListener("hashchange", updateFromHash);
       cards.forEach((card) =>
         card.removeEventListener("pointermove", pointerMove),
       );
     };
-  }, [report]);
+  }, [activeSection, report]);
+
+  function selectSection(section) {
+    const nextSection = SECTION_LABELS[section] ? section : "overview";
+    setActiveSection(nextSection);
+    if (window.location.hash !== `#${nextSection}`) {
+      window.history.replaceState(null, "", `#${nextSection}`);
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   async function handleDemo() {
     setMessage({ text: "Chargement de la démo locale…", error: false });
@@ -107,9 +114,7 @@ export default function App() {
         text: "Démo locale chargée — aucune URL réelle n’a été interrogée.",
         error: false,
       });
-      document
-        .getElementById("metrics")
-        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      selectSection("technology-map");
     } catch (error) {
       setMessage({ text: error.message, error: true });
     }
@@ -146,9 +151,7 @@ export default function App() {
         text: "Cartographie lancée. Les capteurs travaillent source par source.",
         error: false,
       });
-      document
-        .getElementById("run-status")
-        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      selectSection("launch");
     } catch (error) {
       setMessage({ text: error.message, error: true });
     }
@@ -166,13 +169,13 @@ export default function App() {
 
   return (
     <div className="app-shell min-h-screen bg-canvas text-text-primary">
-      <Sidebar activeSection={activeSection} />
-      <main className="main-content">
+      <Sidebar activeSection={activeSection} onSelect={selectSection} />
+      <main className={`main-content section-view section-view-${activeSection}`}>
         <header className="topbar">
           <div className="breadcrumb">
             <span>WORKSPACE</span>
             <i>/</i>
-            <strong>PUBLIC SURFACE</strong>
+            <strong>{SECTION_LABELS[activeSection]}</strong>
           </div>
           <div className="topbar-actions">
             <span className="secure-label">
@@ -184,35 +187,61 @@ export default function App() {
             </button>
           </div>
         </header>
-        <Hero />
-        <section className="workspace-grid" id="launch">
-          <ScanPanel
-            form={form}
-            setForm={setForm}
-            message={message}
-            onSubmit={handleSubmit}
-            onDemo={handleDemo}
-          />
-          <SourcePanel sensors={config.technology_sensors || []} />
-        </section>
-        <RunStatus report={report} onCancel={handleCancel} />
-        <MetricGrid report={report} />
-        <SummaryPanels report={report} selectedTarget={selectedTarget} />
-        <TechnologyMap report={report} selectedTarget={selectedTarget} />
-        <SurfacePanel
-          report={report}
-          selectedTarget={selectedTarget}
-          onSelectTarget={(target) => {
-            setSelectedTarget(target);
-            document
-              .getElementById("technology-map")
-              ?.scrollIntoView({ behavior: "smooth", block: "start" });
-          }}
-          filters={surfaceFilters}
-          setFilters={setSurfaceFilters}
-        />
-        <SecurityPanel report={report} selectedTarget={selectedTarget} />
-        <EvidencePanel report={report} selectedTarget={selectedTarget} />
+        {activeSection === "overview" && <Hero />}
+
+        {activeSection === "launch" && (
+          <section className="workspace-grid single-section" id="launch">
+            <ScanPanel
+              form={form}
+              setForm={setForm}
+              message={message}
+              onSubmit={handleSubmit}
+              onDemo={handleDemo}
+            />
+            <RunStatus report={report} onCancel={handleCancel} />
+          </section>
+        )}
+
+        {activeSection === "methods" && (
+          <section className="single-section" id="methods-view">
+            <SourcePanel sensors={config.technology_sensors || []} />
+          </section>
+        )}
+
+        {activeSection === "technology-map" && (
+          <section className="results-section" id="technology-results">
+            <MetricGrid report={report} />
+            <SummaryPanels report={report} selectedTarget={selectedTarget} />
+            <TechnologyMap report={report} selectedTarget={selectedTarget} />
+          </section>
+        )}
+
+        {activeSection === "surface" && (
+          <section className="single-section">
+            <SurfacePanel
+              report={report}
+              selectedTarget={selectedTarget}
+              onSelectTarget={(target) => {
+                setSelectedTarget(target);
+                selectSection("technology-map");
+              }}
+              filters={surfaceFilters}
+              setFilters={setSurfaceFilters}
+            />
+          </section>
+        )}
+
+        {activeSection === "security" && (
+          <section className="single-section">
+            <SecurityPanel report={report} selectedTarget={selectedTarget} />
+          </section>
+        )}
+
+        {activeSection === "evidence" && (
+          <section className="single-section">
+            <EvidencePanel report={report} selectedTarget={selectedTarget} />
+          </section>
+        )}
         <footer className="app-footer">
           <span>BLACKTRACER / TECHNOLOGY MAP STUDIO</span>
           <span>Lecture publique · usage défensif · 2026</span>

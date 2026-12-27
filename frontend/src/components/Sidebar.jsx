@@ -1,13 +1,14 @@
 const NAV_ITEMS = [
   ["overview", "⌁", "Vue d’ensemble"],
   ["launch", "◎", "Analyser une URL"],
+  ["methods", "≡", "Méthodes"],
   ["technology-map", "◫", "Carte techno"],
   ["surface", "⌘", "Surface"],
   ["security", "◉", "Posture"],
   ["evidence", "▤", "Preuves"],
 ];
 
-export default function Sidebar({ activeSection }) {
+export default function Sidebar({ activeSection, onSelect }) {
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -28,6 +29,11 @@ export default function Sidebar({ activeSection }) {
             className={`nav-item ${activeSection === id ? "active" : ""}`}
             href={`#${id}`}
             key={id}
+            aria-current={activeSection === id ? "page" : undefined}
+            onClick={(event) => {
+              event.preventDefault();
+              onSelect?.(id);
+            }}
           >
             <span className="nav-icon">{icon}</span>
             {label}
