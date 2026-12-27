@@ -117,7 +117,7 @@ table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{text-align:lef
  .mono{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all}}.confidence{{padding:4px 8px;border-radius:999px;background:#edf2f5;font-size:11px}}.confidence.high{{background:#dcf7ea;color:#177148}}.confidence.medium{{background:#fff4d8;color:#8d6518}}.confidence.low{{background:#eef0ff;color:#5a58a0}}.severity{{padding:4px 8px;border-radius:999px;background:#edf2f5;font-size:11px}}.severity.high,.severity.medium{{background:#ffe5e5;color:#a43c3c}}.severity.low{{background:#fff4d8;color:#8d6518}}.severity.info{{background:#e8f6f5;color:#146f69}}
 footer{{margin-top:34px;font-size:12px;color:#7d8b99}}
 </style></head><body><main>
-<p style='letter-spacing:.14em;text-transform:uppercase;font-size:11px;color:#0e8b80;font-weight:700'>Vigilis · Technology Map</p>
+<p style='letter-spacing:.14em;text-transform:uppercase;font-size:11px;color:#0e8b80;font-weight:700'>BlackTracer · Technology Map</p>
 <h1>Carte technologique de {escape(report.target_host)}</h1><p>{escape(report.target_url)} · {escape(report.created_at)} · {escape(report.mode)}</p>
 <div class='grid'><div class='metric'><b>{stats['technologies']}</b>technologies / cibles</div><div class='metric'><b>{stats['exact_versions']}</b>versions exactes</div><div class='metric'><b>{stats['libraries']}</b>bibliothèques</div><div class='metric'><b>{stats['templates']}</b>templates</div><div class='metric'><b>{stats['target_maps']}</b>cartes URL</div><div class='metric'><b>{escape(str(stats.get('security_grade') or '—'))}</b>posture racine · {escape(str(stats.get('security_score') or '—'))}/100</div></div>
 <h2>Observations</h2><ul>{finding_rows}</ul>

@@ -1,6 +1,6 @@
-# Vigilis Technology Map Studio
+# BlackTracer Technology Map Studio
 
-Vigilis Technology Map Studio est une application locale d’intelligence technologique défensive. Elle accepte une URL publique autorisée et construit une carte de la stack visible du site, du frontend au backend, aux données, à l’infrastructure, à la sécurité, à l’analytics et à l’outillage.
+BlackTracer Technology Map Studio est une application locale d’intelligence technologique défensive. Elle accepte une URL publique autorisée et construit une carte de la stack visible du site, du frontend au backend, aux données, à l’infrastructure, à la sécurité, à l’analytics et à l’outillage.
 
 ## Rôle de l’application
 

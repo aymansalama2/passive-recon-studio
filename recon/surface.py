@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 MAX_RESPONSE_BYTES = 4_000_000
 MAX_RELATED_DOMAINS = 500
-USER_AGENT = "VigilisTechnologyMap/2.1 (authorized-passive-surface)"
+USER_AGENT = "BlackTracerTechnologyMap/2.1 (authorized-passive-surface)"
 DNS_TYPES = ("A", "AAAA", "CNAME", "MX", "NS", "TXT", "CAA", "SOA")
 INFRASTRUCTURE_CORRELATION_LIMIT = 50
 

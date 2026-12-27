@@ -25,7 +25,7 @@ TECH_MANAGER = TechnologyJobManager()
 
 
 class ReconHandler(BaseHTTPRequestHandler):
-    server_version = "VigilisTechnologyMap/1.1"
+    server_version = "BlackTracerTechnologyMap/1.1"
 
     def log_message(self, format: str, *args: object) -> None:
         print(f"[{self.log_date_time_string()}] {format % args}")
@@ -97,7 +97,7 @@ class ReconHandler(BaseHTTPRequestHandler):
         if path == "/api/config":
             return self._json(
                 {
-                    "app": "Vigilis Technology Map",
+                    "app": "BlackTracer Technology Map",
                     "version": "2.3.0",
                     "technology_sensors": TECH_SENSOR_CATALOG,
                     "sources": [
@@ -226,7 +226,7 @@ def main() -> None:
     except ValueError:
         port = 8765
     server = ThreadingHTTPServer((host, port), ReconHandler)
-    print(f"Vigilis Technology Map Studio disponible sur http://{host}:{port}")
+    print(f"BlackTracer Technology Map Studio disponible sur http://{host}:{port}")
     print("Mode: cartographie publique contrôlée; l'autorisation de l'URL est obligatoire.")
     try:
         server.serve_forever()

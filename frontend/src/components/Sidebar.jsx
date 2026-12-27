@@ -17,7 +17,7 @@ export default function Sidebar({ activeSection }) {
           <span />
         </div>
         <div>
-          <div className="brand-name">VIGILIS</div>
+          <div className="brand-name">BLACKTRACER</div>
           <div className="brand-subtitle">Technology Map Studio</div>
         </div>
       </div>

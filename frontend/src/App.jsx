@@ -214,7 +214,7 @@ export default function App() {
         <SecurityPanel report={report} selectedTarget={selectedTarget} />
         <EvidencePanel report={report} selectedTarget={selectedTarget} />
         <footer className="app-footer">
-          <span>VIGILIS / TECHNOLOGY MAP STUDIO</span>
+          <span>BLACKTRACER / TECHNOLOGY MAP STUDIO</span>
           <span>Lecture publique · usage défensif · 2026</span>
         </footer>
       </main>
